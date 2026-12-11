@@ -17,9 +17,11 @@ From nothing to a simulator in a Rex pane that you and an agent can both drive.
 git clone https://github.com/jtvargas/simrex.git
 cd simrex
 scripts/install.sh
+export PATH="$HOME/.local/bin:$PATH"
+simrex --version
 ```
 
-The script builds a release binary and copies it to `~/.local/bin/simrex` (`PREFIX=/usr/local scripts/install.sh` installs elsewhere). The first build compiles the gRPC stack and takes a few minutes; later builds take seconds. Put `~/.local/bin` on your `PATH` if it is not there.
+The script builds a release binary and installs it at `~/.local/bin/simrex` by default. The first build compiles the gRPC stack and takes a few minutes. If `~/.local/bin` isn't already on your `PATH`, add the `export` line to `~/.zshrc` for future terminals. For a different location, use `PREFIX=/usr/local scripts/install.sh` and put `/usr/local/bin` on your `PATH` instead.
 
 The installer signs locally and verifies the binary before replacing a previous installation. Set `SIMREX_SIGN_IDENTITY` to a signing identity to request a timestamped hardened-runtime signature. This does not notarize or publish the binary.
 
@@ -31,7 +33,7 @@ Set `SIMREX_HOME` to move the default `~/.simrex` data directory.
 simrex doctor
 ```
 
-One line per requirement. A line that starts with `warn` or `fail` ends with the command that fixes it.
+Each `warn` or `fail` includes a suggested fix. The `rex integration` warning only concerns optional keyboard shortcuts. To enable them, run `simrex rex install` in Rex, then `simrex rex status` to confirm.
 
 ## 3. Start a simulator
 
@@ -58,15 +60,9 @@ In a Rex pane:
 simrex attach demo
 ```
 
-The live screen docks over the pane. Click, drag and scroll are touches. Press `?` for the keys, `v` for services, `l` for logs, `q` to quit. The full list is in [The Rex pane](rex.md).
+The simulator appears inside the pane. Click, drag and scroll to interact. Press `?` for help, `v` for services, `l` for logs, or `q` to quit.
 
-To open a simulator with a key instead of a command:
-
-```sh
-simrex rex install
-```
-
-This writes `~/.simrex/rex/simrex.lua` and adds one line to `~/.config/rex/init.lua`. `ctrl+p` then `s` picks a simulator and opens it beside the current pane.
+With the optional [Rex shortcuts](rex.md#keys-in-any-pane), press `Ctrl+P` then `S` to pick a simulator or `Ctrl+P` then `B` to open the project's simulator beside the current pane.
 
 ## 5. Give it to an agent
 

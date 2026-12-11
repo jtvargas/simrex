@@ -90,18 +90,32 @@ simrex ui demo screenshot --out dark-large.png --format png
 
 ## Install
 
-Requires an Apple silicon Mac, macOS 15 or newer, Xcode 27 with an iOS runtime, and `idb_companion`. Rex is needed only for the pane.
+On an Apple silicon Mac running macOS 15 or newer, open Xcode 27 and install an iOS Simulator runtime under **Settings → Components**. Then use [Homebrew](https://brew.sh) to install `idb` and its companion:
 
 ```sh
 brew tap meta/fb && brew trust meta/fb && brew install meta/fb/idb
 
 git clone https://github.com/jtvargas/simrex.git
 cd simrex
-scripts/install.sh        # release build into ~/.local/bin/simrex
-simrex doctor             # checks this Mac and prints the fix for anything missing
+scripts/install.sh                 # build and install ~/.local/bin/simrex
+export PATH="$HOME/.local/bin:$PATH"
+simrex --version
 ```
 
-The first build takes a few minutes. SimRex keeps its simulators and state in `~/.simrex`.
+The first build takes a few minutes. If `~/.local/bin` isn't already on your `PATH`, add the `export` line to `~/.zshrc` for future terminals. SimRex stores its simulators and state in `~/.simrex`.
+
+### Rex shortcuts (optional)
+
+For a live pane, open [Rex](https://www.superlogical.com/rex) 1.0 or newer. `simrex run` and `simrex attach` work without shortcuts. To enable the [keyboard shortcuts](docs/rex.md#keys-in-any-pane), run these commands in Rex:
+
+```sh
+simrex rex install        # add the SimRex actions, check the config and reload Rex
+simrex rex status         # confirm the integration is installed
+```
+
+Press `Ctrl+P` then `B` to open the project's simulator beside your shell. `simrex rex uninstall` removes the integration without uninstalling SimRex.
+
+Run `simrex doctor` to check your setup. If you only use the CLI or MCP, you can ignore the `rex integration` warning.
 
 ## Quick start
 
@@ -119,11 +133,11 @@ simrex delete             # permanently remove it
 
 To see just the simulator, run `simrex` in a Rex pane. `simrex run --headless` skips the pane; `--fresh` creates another simulator. If several belong to this project, `simrex list` shows their handles. Pass `--sim <handle>` to `run`, `tap`, `inspect`, `screenshot` and `enable`, or a positional handle to `logs`, `stop` and `delete`. Existing `up`, `attach`, `ui`, `app` and `down` commands still work.
 
-For an agent:
+For an agent, run these from the cloned SimRex repository:
 
 ```sh
-simrex mcp --print-config     # registration lines for Claude Code and Codex
-scripts/install-skill.sh      # installs the agent skill in skills/simrex
+simrex mcp --print-config     # print registration commands for Claude Code and Codex
+scripts/install-skill.sh      # link the skill into ~/.claude/skills and ~/.agents/skills
 ```
 
 With the skill installed, a request such as "use simrex to open the login screen and check the error message" is enough. Details: [Getting started](docs/getting-started.md) and [Agents](docs/agents.md).
