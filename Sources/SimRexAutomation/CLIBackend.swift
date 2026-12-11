@@ -4,6 +4,7 @@ import SimRexCore
 struct CLIBackend: AutomationBackend {
     private static let transportMarkers = ["Failed to connect to companion", "StreamTerminatedError", "ConnectionRefusedError", "Connection lost", "Connection reset"]
     private static let waitSlack = Duration.seconds(5)
+    private static let treeKeys = TreeQuery.keys.flatMap { ["--key", $0] }
 
     let rung = AutomationRung.cli
     let quiet: Bool? = nil
@@ -21,7 +22,7 @@ struct CLIBackend: AutomationBackend {
 
     func tree(_ query: TreeQuery, deadline: Deadline) async throws -> Data {
         var arguments = ["ui", "describe-all", "--json", "--format", "complete", "--filter", query.interactableOnly ? "interactable" : "all"]
-        if query.deep { arguments += ["--api", "axbridge"] }
+        arguments += query.deep ? ["--api", "axbridge"] : Self.treeKeys
         if let match = query.match, !match.isEmpty { arguments += ["--match=\(match)", "--match-key", query.matchKey.attribute] }
         return try await checked(arguments, deadline).stdout
     }

@@ -4,16 +4,22 @@ extension PaneCoordinator {
     private static let stayRequest: JSONValue = ["stay": true]
 
     func askToQuit() {
-        guard let sim else { leave(code: 0, clearingResume: true) }
-        Task { @MainActor in
-            if let status = try? await sim.call(HostMethod.status) { self.summary?.apply(status: status) }
-            guard self.phase == .live, self.prompt == nil, let summary = self.summary else { return }
-            guard summary.clients <= 1 else { self.leave(code: 0, clearingResume: true) }
-            self.typeMode = false
-            self.prompt = QuitPrompt(policy: summary.policy)
-            self.rex?.report(.blocked, "Quit \(summary.name): delete, keep or leave running?")
-            self.draw()
-        }
+        guard !quitting, isVisible else { return }
+        quitting = true
+        setTyping(false)
+        if let lifted = gesture.cancel() { perform(lifted) }
+        post(.info("Checking for other clients…"))
+        refreshStatus()
+    }
+
+    func confirmQuit() {
+        quitting = false
+        guard phase == .live, prompt == nil, let summary else { return }
+        guard summary.clients <= 1 else { leave(code: 0, clearingResume: true) }
+        clearNotice()
+        prompt = QuitPrompt(policy: summary.policy)
+        rex?.report(.blocked, "Quit \(summary.name): delete, keep or leave running?")
+        draw()
     }
 
     func settle(_ answer: QuitPrompt.Answer) {
@@ -56,6 +62,13 @@ extension PaneCoordinator {
             do {
                 let arguments: JSONValue = ["sim": .string(summary.udid), "policy": deleting ? "delete" : "keep"]
                 let result = try await self.dispatcher.call("sim_down", arguments: arguments, reason: nil)
+                if deleting, let leftovers = result["leftovers"].arrayValue, !leftovers.isEmpty {
+                    self.phase = .failed
+                    let failure = ToolFailure("cleanup_incomplete", Self.audit(result), hint: "run `simrex gc` to collect remaining files")
+                    self.rex?.report(.error, failure.message)
+                    self.settleBanner(line: "Cleanup incomplete", notice: .failure(failure), keys: "q quit")
+                    return
+                }
                 let line = deleting ? Self.audit(result) : "Shut down · data kept · `simrex attach \(summary.name)` boots it again"
                 self.settleBanner(line: line)
                 self.rex?.report(.done, line)
@@ -73,8 +86,7 @@ extension PaneCoordinator {
     private func beginLeaving() {
         phase = .leaving
         eventTask?.cancel()
-        statusTask?.cancel()
-        logsTask?.cancel()
+        stopCalls()
         stage?.close()
         stage = nil
     }

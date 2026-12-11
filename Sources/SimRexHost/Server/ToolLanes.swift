@@ -1,66 +1,32 @@
 import SimRexCore
 
-final class SerialLane: Sendable {
-    private struct Turn: Sendable {
-        let job: ToolJob
-        let gate: Gate?
-    }
-
-    private let intake: AsyncStream<Turn>.Continuation
-    private let worker: Task<Void, Never>
-
-    init() {
-        let (turns, intake) = AsyncStream.makeStream(of: Turn.self)
-        self.intake = intake
-        worker = Task {
-            for await turn in turns {
-                await turn.gate?.passage()
-                await turn.job.run()
-            }
-        }
-    }
-
-    func enqueue(_ job: ToolJob, after gate: Gate?) {
-        intake.yield(Turn(job: job, gate: gate))
-    }
-
-    func close() {
-        intake.finish()
-        worker.cancel()
-    }
-}
-
-struct ToolLanes: Sendable {
+struct ToolLanes {
     enum Lane: Sendable {
         case concurrent
         case serial
         case input
     }
 
-    private static let inputPrefix = "input_"
-
-    private let serial = SerialLane()
-    private let input = SerialLane()
+    private var tickets: [Lane: [Int]] = [:]
 
     static func lane(for method: String) -> Lane {
-        if method.hasPrefix(inputPrefix) { return .input }
+        if method.hasPrefix("input_") { return .input }
         return ToolCatalog.spec(method)?.readOnly == true ? .concurrent : .serial
     }
 
-    func dispatch(_ job: ToolJob, on lane: Lane, after gate: Gate?) {
-        switch lane {
-        case .concurrent:
-            Task {
-                await gate?.passage()
-                await job.run()
-            }
-        case .serial: serial.enqueue(job, after: gate)
-        case .input: input.enqueue(job, after: gate)
-        }
+    mutating func canStart(_ ticket: Int, on lane: Lane) -> Bool {
+        guard lane != .concurrent else { return true }
+        tickets[lane, default: []].append(ticket)
+        return tickets[lane]?.first == ticket
     }
 
-    func close() {
-        serial.close()
-        input.close()
+    mutating func removePending(_ ticket: Int, on lane: Lane) {
+        guard lane != .concurrent, tickets[lane]?.first != ticket, let index = tickets[lane]?.firstIndex(of: ticket) else { return }
+        tickets[lane]?.remove(at: index)
+    }
+
+    mutating func advance(_ lane: Lane) -> Int? {
+        tickets[lane]?.removeFirst()
+        return tickets[lane]?.first
     }
 }

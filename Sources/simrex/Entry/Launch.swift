@@ -4,6 +4,7 @@ import SimRexCore
 
 enum Launch {
     private static let usageExit: Int32 = 2
+    private static var json: Bool { CommandLine.arguments.prefix { $0 != "--" }.contains("--json") }
 
     static func start() -> Never {
         let command = parsed()
@@ -32,15 +33,22 @@ enum Launch {
 
     private static func parsed() -> any ParsableCommand {
         do {
-            return try SimRexCommand.parseAsRoot(ArgumentOrder.normalised(Array(CommandLine.arguments.dropFirst())))
+            let args = Array(CommandLine.arguments.dropFirst())
+            let interactive = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
+            return try SimRexCommand.parseAsRoot(args.isEmpty ? [interactive ? "attach" : "--help"] : ArgumentOrder.normalised(args))
         } catch {
             leave(error)
         }
     }
 
     private static func fail(_ error: any Error, sim: String?) -> Never {
-        guard error is ToolFailure || error is SimRexError || error is CancellationError else { leave(error) }
-        StandardError.line(FailureFormat.text(ToolFailure(error), sim: sim))
+        if error is ExitCode || error is ValidationError || SimRexCommand.exitCode(for: error) == .success { leave(error) }
+        let failure = ToolFailure(error)
+        if json {
+            print(JSONValue.object(["error": failure.json]).serialized)
+        } else {
+            StandardError.line(FailureFormat.text(failure, sim: sim))
+        }
         exit(EXIT_FAILURE)
     }
 
@@ -51,7 +59,13 @@ enum Launch {
             if !message.isEmpty { print(message) }
             exit(EXIT_SUCCESS)
         }
-        if !message.isEmpty { StandardError.line(message) }
+        if !message.isEmpty {
+            if json {
+                print(JSONValue.object(["error": ToolFailure("invalid", message).json]).serialized)
+            } else {
+                StandardError.line(message)
+            }
+        }
         exit(code == .validationFailure ? usageExit : code.rawValue)
     }
 }

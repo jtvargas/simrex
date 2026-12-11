@@ -172,6 +172,63 @@ import Testing
         return ServiceController(context: context, catalog: catalog)
     }
 
+    @Test func overlappingNamesRequireScopeBeforeAnyToggleButRequirementsPreferFeatures() async throws {
+        let launchd = FakeLaunchd(disabled: catalog.slimmable)
+        let ledger = SavedProfiles()
+        let controller = controller(saved: .slim, launchd, ledger)
+        let failure = await #expect(throws: ToolFailure.self) {
+            try await controller.enable(ids: ["push", "icloud"], labels: [], persist: true, deadline: .after(.seconds(30)))
+        }
+        #expect(failure?.code == "ambiguous_service")
+        #expect(failure?.hint?.contains("feature:icloud") == true)
+        #expect(failure?.hint?.contains("category:icloud") == true)
+        #expect(launchd.changes.isEmpty)
+        #expect(ledger.saved.isEmpty)
+
+        let selector = ServiceSelector(catalog: catalog)
+        #expect(try selector.toggles(ids: ["feature:icloud"], labels: []).labels == ["com.apple.cloudd"])
+        #expect(try selector.toggles(ids: ["category:icloud"], labels: []).categories == ["icloud"])
+        let requirements = try selector.features(ids: ["icloud", "category:icloud"])
+        #expect(requirements.features.first?.labels == ["com.apple.cloudd"])
+        #expect(requirements.features.last?.labels == catalog.category("icloud")?.labels)
+        #expect(requirements.features.first?.id != requirements.features.last?.id)
+    }
+
+    @Test func failedPersistenceDoesNotAdvanceTheSavedProfileOrSuppressARetry() async throws {
+        let launchd = FakeLaunchd(disabled: [], loaded: ["com.apple.apsd"])
+        let ledger = SavedProfiles()
+        ledger.failNextSave()
+        let controller = controller(saved: .slim, launchd, ledger)
+        let failure = await #expect(throws: ToolFailure.self) {
+            try await controller.require(ids: ["push"], persist: true, deadline: .after(.seconds(30)))
+        }
+        #expect(failure?.code == "profile_not_saved")
+        #expect(ledger.saved.isEmpty)
+        let retry = try await controller.require(ids: ["push"], persist: true, deadline: .after(.seconds(30)))
+        #expect(retry["persisted"] == true)
+        #expect(ledger.saved == [ProfileSpec(name: "slim", keep: ["com.apple.apsd"])])
+    }
+
+    @Test func enabledButUnloadedIsNotReadyAndOnlyAFailedStartSuggestsRestart() async throws {
+        let launchd = FakeLaunchd(disabled: ["com.apple.apsd"], loaded: ["com.apple.swcd", "com.apple.cloudd"], running: ["com.apple.cloudd"])
+        let ledger = SavedProfiles()
+        let controller = controller(saved: .slim, launchd, ledger)
+        let ids = ["push", "universal-links", "icloud", "health"]
+        let before = try await controller.doctor(ids: ids, deadline: .after(.seconds(30)))
+        #expect(before["counts"] == ["total": 4, "disabled": 1, "enabled": 3, "loaded": 2, "running": 1, "not_loaded": 1, "restart_required": 0])
+        let result = try await controller.require(ids: ["push"], persist: true, deadline: .after(.seconds(30)))
+        #expect(result["ok"] == false)
+        #expect(result["persisted"] == false)
+        #expect(result["needs_reboot"] == true)
+        #expect(result["features"].arrayValue?.first?["not_loaded"] == ["com.apple.apsd"])
+        #expect(ledger.saved.isEmpty)
+        let after = try await controller.doctor(ids: ids, deadline: .after(.seconds(30)))
+        #expect(after["counts"]["disabled"] == 0)
+        #expect(after["counts"]["not_loaded"] == 2)
+        #expect(after["counts"]["restart_required"] == 1)
+        #expect(after["features"].arrayValue?.first?["needs_reboot"] == true)
+    }
+
     @Test func persistRefusesToStopAFeatureThatASavedCategoryKeepsOn() async throws {
         let launchd = FakeLaunchd(disabled: [], loaded: ["com.apple.apsd"])
         let ledger = SavedProfiles()
@@ -331,6 +388,9 @@ private struct UnsignedRunner: CommandRunning {
 
 private final class SavedProfiles: EventSink, FootprintRecording, ProfileRecording {
     private let profiles = Mutex<[ProfileSpec]>([])
+    private let fail = Mutex(false)
+
+    func failNextSave() { fail.withLock { $0 = true } }
 
     var saved: [ProfileSpec] { profiles.withLock { $0 } }
 
@@ -338,7 +398,12 @@ private final class SavedProfiles: EventSink, FootprintRecording, ProfileRecordi
 
     func record(paths: [String], for udid: String) async {}
 
-    func saveProfile(_ profile: ProfileSpec, for udid: String) async {
+    func saveProfile(_ profile: ProfileSpec, for udid: String) async throws {
+        let shouldFail = fail.withLock { value in
+            defer { value = false }
+            return value
+        }
+        if shouldFail { throw CocoaError(.fileWriteOutOfSpace) }
         profiles.withLock { $0.append(profile) }
     }
 }

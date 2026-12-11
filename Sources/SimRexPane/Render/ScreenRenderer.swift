@@ -15,10 +15,10 @@ enum ScreenRenderer {
         var lines = [StyledLine.empty, StyledLine(indent + backdrop.name, .bold)]
         if let reason = backdrop.unavailable {
             lines += wrapped("✗ The live screen is unavailable: " + reason, width: width, style: .error)
-            lines += wrapped("→ Services (v), logs (l) and agent tools keep working.", width: width, style: .dim)
+            lines += wrapped("→ Run `simrex doctor` to check display support. Services (v) and logs (l) still work.", width: width, style: .dim)
         } else if !backdrop.reportsPixels {
-            lines += wrapped("This terminal reports no pixel size, so the live screen cannot dock here.", width: width, style: .warning)
-            lines += wrapped("→ Use a Rex pane to see it; services, logs and agent tools work here.", width: width, style: .dim)
+            lines += wrapped("This terminal reports no pixel size, so the screen cannot fit this pane.", width: width, style: .warning)
+            lines += wrapped("→ Resize the pane or attach in Rex. Services (v) and logs (l) still work.", width: width, style: .dim)
         } else if !backdrop.docked {
             lines += wrapped("The live screen docks over this pane.", width: width, style: .dim)
             lines += wrapped("→ Not showing? Rest the pointer on this pane for a moment.", width: width, style: .dim)
@@ -38,11 +38,12 @@ enum HelpRenderer {
             ("wheel, ⌥drag", "scroll; pinch, mirrored through the centre"),
             ("h  k  r", "Home button, lock button, rotate"),
             ("d  +  -", "dark or light appearance, larger or smaller text"),
-            ("i", "type mode: every key goes to the simulator; ctrl+g leaves"),
+            ("click field", "type when text focus is confirmed; ctrl+g returns to shortcuts"),
+            ("i", "force type mode; ctrl+g leaves"),
         ]),
         ("Services (v)", [
             ("↑ ↓  enter", "move; show a category's daemons"),
-            ("space", "turn the row on or off now, no reboot"),
+            ("space", "enable or disable; check for restart required"),
             ("s  S", "save the row's state to the profile; turn every category on"),
             ("d", "doctor: which features cannot work"),
         ]),

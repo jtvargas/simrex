@@ -24,8 +24,9 @@ struct Simctl: Sendable {
 }
 
 extension CommandOutput {
-    var failureDetail: String {
-        let source = errorText.isEmpty ? trimmed : errorText
+    package var failureDetail: String {
+        let errors = errorText
+        let source = errors.isEmpty ? trimmed : errors
         var seen = Set<String>()
         let lines = source.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }

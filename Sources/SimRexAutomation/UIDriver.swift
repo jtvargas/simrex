@@ -184,8 +184,8 @@ struct UIDriver: Sendable {
             let mark = backend.quietMark()
             if hold == .zero, resolved.pressable {
                 do {
-                    let moved = try await untilStill(patience: timeout, on: backend) { try await backend.press(marker, deadline: deadline) }
-                    if moved, let again = try await resolve(marker, forText: forText, on: backend, deadline: deadline) { resolved = again }
+                    let moved = try await untilStill(patience: timeout, by: client, on: backend) { try await backend.press(marker, deadline: deadline) }
+                    if moved, let again = try? await resolve(marker, forText: forText, on: backend, deadline: deadline) { resolved = again }
                     announceTap(at: resolved.element.frame.center, by: client)
                     return TapOutcome(by: marker.key.rawValue, element: resolved.element, settled: await settle(after: mark, on: backend))
                 } catch let failure as ToolFailure where failure.code == AutomationFailure.elementMovingCode {}
@@ -206,12 +206,12 @@ struct UIDriver: Sendable {
     }
 
     @discardableResult
-    func untilStill(patience: Duration, on backend: any AutomationBackend, _ action: () async throws -> Void) async throws -> Bool {
+    func untilStill(patience: Duration, by client: ClientInfo, on backend: any AutomationBackend, _ action: () async throws -> Void) async throws -> Bool {
         let limit = ContinuousClock.now.advanced(by: min(patience, Self.settleLimit))
         var moved = false
         while true {
             do {
-                try await action()
+                try await sendToCompanion(by: client, action)
                 return moved
             } catch let failure as ToolFailure {
                 guard failure.code == AutomationFailure.elementMovingCode, ContinuousClock.now < limit else { throw failure }
@@ -224,12 +224,12 @@ struct UIDriver: Sendable {
 
     @discardableResult
     func touch(_ point: ScreenPoint, hold: Duration, by client: ClientInfo, on backend: any AutomationBackend, deadline: Deadline) async throws -> Bool {
-        if input != nil {
+        if let input {
             let at = try await geometry(on: backend, deadline: deadline).unit(point)
             let held = hold > .zero ? hold.milliseconds : Self.displayTapHold
-            if try await throughDisplay({ try await $0.tap(at: at, holdMilliseconds: held, by: client) }) { return true }
+            if try await Self.throughDisplay({ try await input.tap(at: at, holdMilliseconds: held, by: client) }) { return true }
         }
-        try await backend.perform(.tap(point, hold: hold), deadline: deadline)
+        try await perform(.tap(point, hold: hold), by: client, on: backend, deadline: deadline)
         return false
     }
 
@@ -238,35 +238,58 @@ struct UIDriver: Sendable {
         let screen = try await geometry(on: backend, deadline: deadline)
         guard screen.contains(start) else { throw AutomationFailure.outsideScreen(start, screen) }
         let landing = screen.clamped(end)
-        let from = screen.unit(start), to = screen.unit(landing)
-        if try await throughDisplay({ try await $0.swipe(from: from, to: to, durationMilliseconds: duration.milliseconds, by: client) }) { return landing }
-        try await backend.perform(.swipe(from: start, to: landing, duration: duration), deadline: deadline)
+        if let input, try await Self.throughDisplay({
+            try await input.swipe(from: screen.unit(start), to: screen.unit(landing), durationMilliseconds: duration.milliseconds, by: client)
+        }) { return landing }
+        try await perform(.swipe(from: start, to: landing, duration: duration), by: client, on: backend, deadline: deadline)
         return landing
     }
 
     func type(_ text: String, by client: ClientInfo, on backend: any AutomationBackend, deadline: Deadline) async throws {
-        if text.count > Self.longestKeyedText { return try await backend.perform(.text(text), deadline: deadline) }
-        if try await throughDisplay({ try await $0.type(text, by: client) }) { return }
-        try await backend.perform(.text(text), deadline: deadline)
+        if let input, text.count <= Self.longestKeyedText, try await Self.throughDisplay({ try await input.type(text, by: client) }) { return }
+        try await perform(.text(text), by: client, on: backend, deadline: deadline)
     }
 
     func key(_ usage: UInt32, by client: ClientInfo, on backend: any AutomationBackend, deadline: Deadline) async throws {
-        let pressed = try await throughDisplay { input in
-            try await input.key(usage: usage, down: true, by: client)
-            try await input.key(usage: usage, down: false, by: client)
+        if let input, try await Self.throughDisplay({ try await input.key(usage: usage, down: true, by: client) }) {
+            do { try await input.key(usage: usage, down: false, by: client) }
+            catch { throw Self.inputFailure(error) }
+        } else {
+            try await perform(.key(usage), by: client, on: backend, deadline: deadline)
         }
-        if !pressed { try await backend.perform(.key(usage), deadline: deadline) }
     }
 
-    func throughDisplay(_ send: (any InputInjecting) async throws -> Void) async throws -> Bool {
-        guard let input else { return false }
+    func perform(_ gesture: Gesture, by client: ClientInfo, on backend: any AutomationBackend, deadline: Deadline) async throws {
+        try await sendToCompanion(by: client) { try await backend.perform(gesture, deadline: deadline) }
+    }
+
+    private func sendToCompanion(by client: ClientInfo, _ send: () async throws -> Void) async throws {
+        try await (input as? any AutomationInputChecking)?.checkAutomationInput(by: client)
+        try Task.checkCancellation()
+        do { try await send() }
+        catch let failure as ToolFailure where failure.code == "automation_failed" || failure.code == "app_went_away" || failure.code == AutomationFailure.notRespondingCode {
+            throw AutomationFailure.outcomeUnknown(failure.message)
+        }
+    }
+
+    static func throughDisplay(_ send: () async throws -> Void) async throws -> Bool {
+        try Task.checkCancellation()
         do {
-            try await send(input)
+            try await send()
             return true
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
+        } catch let failure as ToolFailure where failure.code == "display_unavailable" {
             return false
+        } catch {
+            throw Self.inputFailure(error)
+        }
+    }
+
+    private static func inputFailure(_ error: any Error) -> any Error {
+        if error is CancellationError { return error }
+        let failure = ToolFailure(error)
+        switch failure.code {
+        case "human_control", "outcome_unknown", "paste_failed": return failure
+        default: return AutomationFailure.outcomeUnknown(failure.message)
         }
     }
 

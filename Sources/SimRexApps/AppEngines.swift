@@ -9,7 +9,7 @@ public func makeAppEngines(
 ) -> [any HostEngine] {
     let focus = FocusRegistry()
     let simctl = Simctl(context: context)
-    let settle = LaunchSettle(input: input, frontmost: frontmost)
+    let settle = LaunchSettle(frontmost: frontmost) { await input?.lastFrameAge() }
     let apps = AppController(simctl: simctl, focus: focus, settle: settle, suggestFeatures: suggestFeatures)
     return [
         AppsEngine(

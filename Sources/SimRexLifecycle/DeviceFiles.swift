@@ -32,17 +32,14 @@ struct SizeCache: Sendable {
     private var file: URL { home.cache.appendingPathComponent("sizes.json") }
 
     func load() -> Snapshot? {
-        try? AtomicFile.read(json: Snapshot.self, from: file)
+        guard let snapshot = try? AtomicFile.read(json: Snapshot.self, from: file),
+              Date().timeIntervalSince(snapshot.takenAt) <= Self.freshness else { return nil }
+        return snapshot
     }
 
     func store(_ bytes: [String: Int64]) -> Snapshot {
         let snapshot = Snapshot(takenAt: Date(), bytes: bytes)
         try? AtomicFile.write(json: snapshot, to: file)
         return snapshot
-    }
-
-    func covers(_ udids: [String], in snapshot: Snapshot?) -> Bool {
-        guard let snapshot, Date().timeIntervalSince(snapshot.takenAt) <= Self.freshness else { return udids.isEmpty }
-        return udids.allSatisfy { snapshot.bytes[$0] != nil }
     }
 }

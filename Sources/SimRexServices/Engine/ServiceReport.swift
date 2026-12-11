@@ -25,19 +25,65 @@ struct ServiceReport: Sendable {
     let catalog: ServiceCatalog
     let exceptions: Set<String>
 
-    var slimmable: Set<String> { catalog.slimmable.subtracting(exceptions) }
+    let slimmable: Set<String>
+    var restartRequired: Set<String> = []
 
-    func disabledCount(_ snapshot: ServiceSnapshot) -> Int {
-        snapshot.disabled.intersection(catalog.managed).count
+    init(catalog: ServiceCatalog, exceptions: Set<String>) {
+        self.catalog = catalog
+        self.exceptions = exceptions
+        slimmable = catalog.slimmable.subtracting(exceptions)
+    }
+
+    struct Counts {
+        var total = 0
+        var disabled = 0
+        var loaded = 0
+        var running = 0
+        var dormant = 0
+        var restart = 0
+
+        var state: String {
+            if disabled == 0 && dormant == 0 { return "on" }
+            return disabled == total ? "off" : "partial"
+        }
+
+        var fields: JSONValue {
+            let enabled = total - disabled
+            return [
+                "counts": [
+                    "total": JSONValue(total), "disabled": JSONValue(disabled), "enabled": JSONValue(enabled),
+                    "not_loaded": JSONValue(enabled - loaded), "loaded": JSONValue(loaded), "running": JSONValue(running),
+                    "restart_required": JSONValue(restart),
+                ],
+                "needs_reboot": JSONValue(restart > 0),
+            ]
+        }
+    }
+
+    func counts(_ labels: some Collection<String>, _ snapshot: ServiceSnapshot) -> Counts {
+        var counts = Counts(total: labels.count)
+        for label in labels {
+            if snapshot.isOff(label) {
+                counts.disabled += 1
+            } else if snapshot.isLoaded(label) {
+                counts.loaded += 1
+                if snapshot.isRunning(label) { counts.running += 1 }
+            } else if snapshot.isDormant(label) {
+                counts.dormant += 1
+                if restartRequired.contains(label) { counts.restart += 1 }
+            }
+        }
+        return counts
     }
 
     func header(profile: ProfileSpec, edited: Bool, rung: ServiceRung, missing: [String], snapshot: ServiceSnapshot) -> JSONValue {
+        let totals = counts(slimmable, snapshot)
         var header: JSONValue = [
             "profile": JSONValue(profile.name ?? ProfileEditor.customName), "profile_edited": JSONValue(edited), "rung": JSONValue(rung.rawValue),
-            "disabled": JSONValue(disabledCount(snapshot)), "managed": JSONValue(slimmable.count),
+            "disabled": JSONValue(totals.disabled), "managed": JSONValue(totals.total),
         ]
         if !missing.isEmpty { header["missing"] = JSONValue(missing) }
-        return header
+        return header.merging(totals.fields)
     }
 
     func rows(_ detail: ServiceDetail, _ snapshot: ServiceSnapshot) -> JSONValue {
@@ -56,7 +102,7 @@ struct ServiceReport: Sendable {
             ]
             if !check.dormant.isEmpty { row["not_loaded"] = JSONValue(check.dormant) }
             if !check.ok { row["categories"] = JSONValue(owners(of: check.disabled + check.dormant)) }
-            return row
+            return row.merging(counts(check.feature.labels, snapshot).fields)
         }
         return (checks.allSatisfy(\.ok), .array(rows))
     }
@@ -66,43 +112,37 @@ struct ServiceReport: Sendable {
         return catalog.categories.map(\.id).filter(owning.contains)
     }
 
-    private func state(of labels: [String], _ snapshot: ServiceSnapshot) -> (state: String, off: [String], dormant: [String]) {
-        let relevant = labels.filter { !exceptions.contains($0) }
-        let off = relevant.filter(snapshot.isOff)
-        let dormant = relevant.filter(snapshot.isDormant)
-        let state = off.isEmpty ? (dormant.isEmpty ? "on" : "partial") : (off.count == relevant.count ? "off" : "partial")
-        return (state, off, dormant)
-    }
-
     private func category(_ category: ServiceCatalog.Category, _ snapshot: ServiceSnapshot) -> JSONValue {
-        let (state, off, dormant) = state(of: category.labels, snapshot)
+        let totals = counts(category.labels, snapshot)
         var row: JSONValue = [
-            "id": JSONValue(category.id), "name": JSONValue(category.name), "state": JSONValue(state),
-            "disabled": JSONValue(off.count), "total": JSONValue(category.labels.count),
+            "id": JSONValue(category.id), "name": JSONValue(category.name), "state": JSONValue(totals.state),
+            "disabled": JSONValue(totals.disabled), "total": JSONValue(totals.total),
             "memory_mb": JSONValue(category.approxMemoryMB), "downside": JSONValue(category.downside),
         ]
-        if !dormant.isEmpty { row["not_loaded"] = JSONValue(dormant.count) }
-        return row
+        if totals.dormant > 0 { row["not_loaded"] = JSONValue(totals.dormant) }
+        return row.merging(totals.fields)
     }
 
     private func feature(_ feature: ServiceCatalog.Feature, _ snapshot: ServiceSnapshot) -> JSONValue {
-        let (state, off, dormant) = state(of: feature.labels, snapshot)
-        let owners = catalog.categories.filter { !Set($0.labels).isDisjoint(with: feature.labels) }
+        let totals = counts(feature.labels, snapshot)
         var row: JSONValue = [
-            "id": JSONValue(feature.id), "name": JSONValue(feature.name), "state": JSONValue(state),
-            "disabled": JSONValue(off), "total": JSONValue(feature.labels.count),
-            "categories": JSONValue(owners.map(\.id)),
-            "downside": JSONValue(state == "on" ? "\(feature.name) stops working when off" : "\(feature.name) does not work; call services_require [\"\(feature.id)\"]"),
+            "id": JSONValue(feature.id), "name": JSONValue(feature.name), "state": JSONValue(totals.state),
+            "disabled": JSONValue(feature.labels.filter(snapshot.isOff)), "total": JSONValue(totals.total),
+            "categories": JSONValue(owners(of: feature.labels)),
+            "downside": JSONValue(totals.state == "on" ? "\(feature.name) stops working when off" : "\(feature.name) is not ready; call services_require [\"\(feature.id)\"]"),
         ]
-        if !dormant.isEmpty { row["not_loaded"] = JSONValue(dormant) }
-        return row
+        if totals.dormant > 0 { row["not_loaded"] = JSONValue(feature.labels.filter(snapshot.isDormant)) }
+        return row.merging(totals.fields)
     }
 
     private func daemons(_ snapshot: ServiceSnapshot) -> [JSONValue] {
         catalog.managed.sorted().map { label in
+            let off = snapshot.isOff(label), loaded = snapshot.isLoaded(label), running = snapshot.isRunning(label)
+            let phase = off ? "disabled" : running ? "running" : loaded ? "loaded" : "enabled_not_loaded"
             var row: JSONValue = [
-                "label": JSONValue(label), "state": JSONValue(snapshot.isOff(label) ? "off" : "on"),
-                "loaded": JSONValue(snapshot.isLoaded(label)), "categories": JSONValue(catalog.categories(containing: label)),
+                "label": JSONValue(label), "state": JSONValue(off ? "off" : "on"), "phase": JSONValue(phase),
+                "loaded": JSONValue(loaded), "running": JSONValue(running), "categories": JSONValue(catalog.categories(containing: label)),
+                "needs_reboot": JSONValue(snapshot.isDormant(label) && restartRequired.contains(label)),
             ]
             if let pid = snapshot.jobs.pids[label] { row["pid"] = JSONValue(Int(pid)) }
             if let description = catalog.descriptions[label] { row["description"] = JSONValue(description) }

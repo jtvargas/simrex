@@ -5,7 +5,7 @@ enum ServicesRenderer {
     private static let widestName = 46
     private static let daemonIndent = 2
     private static let columnGap = 2
-    private static let stateColumn = 13
+    private static let stateColumn = 16
     private static let detailColumn = 11
     private static let roomiestCompact = 7
     private static let shownLabels = 3
@@ -22,10 +22,10 @@ enum ServicesRenderer {
         if let findings = board.findings { return lines + doctor(findings, height: height - lines.count) }
         let rows = board.rows
         let longest = rows.map { TextColumns.count($0.name) + ($0.isDaemon ? daemonIndent : 0) }.max() ?? 0
-        let nameColumn = min(widestName, max(narrowestName, longest)) + columnGap
+        let nameColumn = min(max(9, width - stateColumn - 6), min(widestName, max(narrowestName, longest)) + columnGap)
         if !compact {
             lines.append(StyledLine("      " + TextColumns.padded("SERVICES", to: nameColumn) + TextColumns.padded("STATE", to: stateColumn)
-                                    + TextColumns.padded("COST", to: detailColumn) + "WHEN OFF", .dim))
+                                    + TextColumns.padded("COST/PID", to: detailColumn) + "DETAIL", .dim))
         }
         let footnote = compact ? [] : sentence(for: rows, height: height, width: width)
         let room = max(1, height - lines.count - footnote.count)
@@ -48,9 +48,25 @@ enum ServicesRenderer {
     }
 
     private static func sentence(of row: ServicesBoard.Row) -> String {
-        if row.isDaemon { return row.note.isEmpty ? row.name : "\(row.name): \(row.note)" }
-        let cost = row.memoryMB.map { "costs about \($0) MB while on; " } ?? ""
-        return "\(row.name): \(cost)when off: \(row.note)"
+        let activity = row.activity
+        var details: [String] = []
+        if row.isPending {
+            details.append(stateText(row))
+        } else {
+            if activity.needsRestart { details.append("restart required") }
+            if row.isDaemon {
+                details.append(row.state == .off ? "disabled" : "enabled")
+                if activity.loaded == 1 { details.append("loaded") }
+                if activity.running == 1 { details.append("running") }
+            } else {
+                if let disabled = row.disabled { details.append("\(disabled) disabled") }
+                if let loaded = activity.loaded { details.append("\(loaded) loaded") }
+                if let running = activity.running { details.append("\(running) running") }
+            }
+            if activity.notLoaded > 0 { details.append(row.isDaemon ? "not loaded" : "\(activity.notLoaded) enabled but not loaded") }
+        }
+        if !row.note.isEmpty { details.append(row.isDaemon ? row.note : "when off: \(row.note)") }
+        return "\(row.name): " + details.joined(separator: " · ")
     }
 
     private static func title(_ board: ServicesBoard) -> StyledLine {
@@ -86,7 +102,7 @@ enum ServicesRenderer {
     }
 
     private static func markStyle(_ row: ServicesBoard.Row) -> TextStyle {
-        if row.isPending { return .warning }
+        if row.isPending || row.activity.needsRestart || row.activity.notLoaded > 0 { return .warning }
         switch row.state {
         case .on: return .success
         case .off: return .dim
@@ -94,11 +110,23 @@ enum ServicesRenderer {
         }
     }
 
-    private static func stateText(_ row: ServicesBoard.Row) -> String {
+    static func stateText(_ row: ServicesBoard.Row) -> String {
         if row.isPending { return row.state == .on ? "turning on" : "turning off" }
+        let activity = row.activity
+        if activity.needsRestart { return "restart needed" }
+        if row.isDaemon {
+            if row.state == .off { return activity.running == 1 ? "off, running" : "disabled" }
+            if activity.running == 1 { return "running" }
+            if activity.loaded == 1 { return "loaded" }
+            return activity.notLoaded > 0 ? "not loaded" : "enabled"
+        }
+        if activity.notLoaded > 0 { return "\(activity.notLoaded) not loaded" }
         switch row.state {
-        case .on: return "on"
-        case .off: return "off"
+        case .on:
+            if let running = activity.running, running > 0 { return "\(running) running" }
+            if let loaded = activity.loaded { return "\(loaded) loaded" }
+            return "enabled"
+        case .off: return "disabled"
         case .partial: return row.disabled.flatMap { off in row.total.map { "\(off)/\($0) off" } } ?? "partly on"
         }
     }
@@ -111,9 +139,14 @@ enum ServicesRenderer {
     private static func doctor(_ findings: [ServicesBoard.Finding], height: Int) -> [StyledLine] {
         let room = max(1, height - 1)
         var lines = findings.prefix(room).map { finding in
-            let labels = finding.disabled.prefix(shownLabels).joined(separator: ", ")
-            let more = finding.disabled.count > shownLabels ? " +\(finding.disabled.count - shownLabels) more" : ""
-            return StyledLine("  ✗ ", .error).adding(TextColumns.padded(finding.name, to: widestName), .bold).adding("off: \(labels)\(more)", .dim)
+            let names = finding.disabled + finding.notLoaded
+            let labels = names.prefix(shownLabels).joined(separator: ", ")
+            let more = names.count > shownLabels ? " +\(names.count - shownLabels) more" : ""
+            var issues: [String] = []
+            if finding.needsRestart { issues.append("restart needed") }
+            if !finding.disabled.isEmpty { issues.append("\(finding.disabled.count) disabled") }
+            if !finding.notLoaded.isEmpty { issues.append("\(finding.notLoaded.count) not loaded") }
+            return StyledLine("  ✗ ", .error).adding(finding.name, .bold).adding(" · " + issues.joined(separator: ", ") + ": \(labels)\(more)", .dim)
         }
         if findings.count > room { lines.append(StyledLine("  … and \(findings.count - room) more", .dim)) }
         return lines

@@ -11,6 +11,8 @@ By default a SimRex simulator is temporary: it is deleted when you close it or s
 
 `simrex down <sim> --delete` and `simrex down <sim> --keep` override the policy for one call.
 
+`simrex stop` keeps the current project's data. `simrex delete` removes it. Give either command a name or UDID to choose a simulator explicitly. For cleanup in scripts use the exact `sim` and `generation` from `up --json` and only clean up when `acquired` was true. A subsequent acquisition invalidates the old generation, so `simrex down "$sim" --generation "$generation"` fails safely instead of stopping someone else's session.
+
 An ephemeral simulator that nobody uses is retired by itself: 30 minutes after the last tool call, or 2 minutes after its last pane closes.
 
 ## What delete removes
@@ -45,7 +47,7 @@ Both shut the simulator down first. A snapshot is a copy-on-write clone, so it t
 
 ## The spare
 
-After an `up`, SimRex boots one extra simulator in the background and keeps it ready. The next `up` adopts it instead of booting from cold. The spare is slim and belongs to no one; `simrex gc` collects one that was abandoned. `simrex list --all` shows it.
+By default SimRex prepares at most one spare in the background. Set `SIMREX_SPARE_LIMIT=0` before starting a host to disable warmups. `simrex list --all` includes spares; `simrex list --sizes` measures disk use instead of relying on cached figures.
 
 ## Collecting what is left
 

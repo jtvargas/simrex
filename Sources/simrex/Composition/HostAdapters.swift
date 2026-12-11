@@ -24,8 +24,8 @@ struct FleetLifecycle: HostLifecycle {
         await fleet.touch(udid)
     }
 
-    func retire(udid: String, policy: Policy, deadline: Deadline) async {
-        _ = try? await fleet.down(udid, policy: policy == .ephemeral ? .delete : .keep, deadline: deadline)
+    func retire(udid: String, policy: Policy, generation: String?, deadline: Deadline) async {
+        _ = try? await fleet.down(udid, policy: policy == .ephemeral ? .delete : .keep, generation: generation, deadline: deadline)
     }
 
     func refillSpare(like record: SimRecord) async {

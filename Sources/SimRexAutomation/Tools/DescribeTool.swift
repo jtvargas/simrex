@@ -42,7 +42,7 @@ struct DescribeTool: UITool {
         let deadline = call.deadline
         let expectsApplication = !query.deep && (query.match ?? "").isEmpty
         let patience = Deadline.after(deadline.allowance(for: Self.frontmostPatience))
-        let seen = try await driver.ladder.run(deadline) { backend -> Seen in
+        let seen = try await driver.ladder.run(deadline, .read) { backend -> Seen in
             while true {
                 let document = try driver.document(try await driver.patiently(deadline) { try await backend.tree(query, deadline: deadline) })
                 if expectsApplication, let application = document.application, patience.expired || !document.isBetweenApps {
@@ -52,8 +52,12 @@ struct DescribeTool: UITool {
                 try await Task.sleep(for: Self.frontmostPause)
             }
         }
-        var snapshot = seen.document.snapshot(limit: max(params.maxElements ?? Self.defaultLimit, 1), leading: seen.overlay)
-        if let modal = seen.modal { snapshot["modal"] = modal }
+        var snapshot = seen.document.snapshot(limit: max(params.maxElements ?? Self.defaultLimit, 1), leading: seen.overlay,
+                                              filtered: query.match?.isEmpty == false)
+        if let modal = seen.modal {
+            snapshot["modal"] = modal
+            snapshot["text_focused"] = false
+        }
         if expectsApplication, seen.document.application == nil {
             snapshot["note"] = "no app was frontmost yet, so the list is empty or partial: call ui_wait for an element you expect, then ui_describe again"
         }

@@ -12,9 +12,11 @@ final class ToolJob: Sendable {
 
     private struct State {
         var phase = Phase.queued
+        var started = false
         var timer: Task<Void, Never>?
     }
 
+    private let admission: HostIngress.Permit
     private let call: ToolCall
     private let limit: Duration
     private let grace: Duration
@@ -22,25 +24,27 @@ final class ToolJob: Sendable {
     private let report: @Sendable (Outcome) -> Void
     private let state = Mutex(State())
 
-    init(call: ToolCall, limit: Duration, grace: Duration, operation: @escaping ToolHandler, report: @escaping @Sendable (Outcome) -> Void) {
+    init(call: ToolCall, admission: HostIngress.Permit, limit: Duration, grace: Duration, operation: @escaping ToolHandler,
+         report: @escaping @Sendable (Outcome) -> Void) {
+        self.admission = admission
         self.call = call
         self.limit = limit
         self.grace = grace
         self.operation = operation
         self.report = report
         state.withLock { state in
-            state.timer = Task {
+            state.timer = Task { [weak self] in
                 try? await Task.sleep(for: limit)
-                if !Task.isCancelled { self.expire() }
+                if !Task.isCancelled { self?.expire() }
             }
         }
     }
 
-    func run() async {
+    func run(after gate: Gate?) async {
         await withCheckedContinuation { waiter in
             let started = state.withLock { state -> Bool in
                 guard case .queued = state.phase else { return false }
-                state.phase = .running(Task { await self.perform() }, waiter)
+                state.phase = .running(Task { await self.perform(after: gate) }, waiter)
                 return true
             }
             if !started { waiter.resume() }
@@ -55,7 +59,18 @@ final class ToolJob: Sendable {
         conclude(interrupting: true) { _ in .failure(HostFailure.cancelled(call.name)) }
     }
 
-    private func perform() async {
+    func yieldToHuman() {
+        conclude(interrupting: true) { _ in .failure(HostFailure.humanControl) }
+    }
+
+    private func perform(after gate: Gate?) async {
+        await gate?.passage()
+        let started = state.withLock { state in
+            guard case .running = state.phase else { return false }
+            state.started = true
+            return true
+        }
+        guard started else { return }
         let outcome: Outcome
         do {
             outcome = .success(try await operation(call))
@@ -81,7 +96,7 @@ final class ToolJob: Sendable {
             report(outcome(false))
             return
         }
-        report(outcome(true))
+        report(outcome(previous.started))
         guard interrupting else {
             waiter.resume()
             return

@@ -54,6 +54,8 @@ public struct SimRecord: Codable, Sendable, Equatable, Identifiable {
     public var holder: String?
     public var project: String?
     public var paths: [String]
+    public var generation: String?
+    package var transitionPID: Int32?
 
     public var id: String { udid }
 

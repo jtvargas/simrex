@@ -12,6 +12,30 @@ actor BackendLadder {
     private static let promotionInterval = Duration.seconds(30)
     private static let faultLimit = 3
 
+    enum Operation {
+        case read
+        case mutation
+
+        func execute<T>(_ body: () async throws -> T, recover: (BackendFault) async throws -> Void) async throws -> T {
+            switch self {
+            case .mutation:
+                do { return try await body() }
+                catch let fault as BackendFault { throw AutomationFailure.outcomeUnknown(fault.detail) }
+                catch SimRexError.timedOut(let detail) { throw AutomationFailure.outcomeUnknown("timed out: \(detail)") }
+            case .read:
+                var faults = 0
+                while true {
+                    do { return try await body() } catch let fault as BackendFault {
+                        faults += 1
+                        guard faults <= BackendLadder.faultLimit else { throw AutomationFailure.down("idb_companion is unreachable: \(fault.detail)") }
+                        try Task.checkCancellation()
+                        try await recover(fault)
+                    }
+                }
+            }
+        }
+    }
+
     private let context: SimContext
     private let supervisor: CompanionSupervisor
     private let reporter: RungReporter
@@ -51,15 +75,13 @@ actor BackendLadder {
         session = nil
     }
 
-    nonisolated func run<T: Sendable>(_ deadline: Deadline, _ body: @Sendable (any AutomationBackend) async throws -> T) async throws -> T {
+    nonisolated func run<T: Sendable>(_ deadline: Deadline, _ operation: Operation, _ body: @Sendable (any AutomationBackend) async throws -> T) async throws -> T {
         var attachment = try await attachment(deadline)
-        var faults = 0
-        while true {
-            do { return try await body(attachment.backend) } catch let fault as BackendFault {
-                faults += 1
-                guard faults <= Self.faultLimit else { throw AutomationFailure.down("idb_companion is unreachable: \(fault.detail)") }
-                attachment = try await recover(from: fault, on: attachment, deadline: deadline)
-            }
+        return try await operation.execute {
+            try Task.checkCancellation()
+            return try await body(attachment.backend)
+        } recover: { fault in
+            attachment = try await recover(from: fault, on: attachment, deadline: deadline)
         }
     }
 

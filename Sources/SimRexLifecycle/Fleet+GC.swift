@@ -5,31 +5,41 @@ extension Fleet {
     public func gc(includeForeign: Bool = false, deadline: Deadline) async throws -> GCReport {
         try home.prepare()
         var report = GCReport()
-        let records = try ledger.all()
+        let (records, damaged) = try ledger.snapshot()
         let devices = try await simctl.devices(deadline: deadline)
         let present = Set(devices.map(\.udid))
         let recorded = Set(records.map(\.udid))
-        let damaged = ledger.unreadable()
         report.problems += damaged.map(Self.damagedRecordProblem)
         report.collected += await reapStrayProcesses(records: records, deadline: deadline)
 
         for record in records {
-            if let reason = reasonToCollect(record, devicePresent: present.contains(record.udid)) {
-                report.collected.append(await collect(record, reason: reason, deadline: deadline))
-            } else if isIdle(record) {
-                report.collected.append(try await retire(record, deadline: deadline))
-            }
+            let devicePresent = present.contains(record.udid)
+            guard let reason = reasonToCollect(record, devicePresent: devicePresent) else { continue }
+            let policy: DownPolicy = reason == .idle && record.policy == .keep ? .keep : .delete
+            guard let claim = try ledger.claimRetirement(record, policy: policy, when: { current in
+                current.lastUsedAt == record.lastUsedAt && reasonToCollect(current, devicePresent: devicePresent) == reason
+            }) else { continue }
+            report.collected.append(try await collect(claim, previousPhase: record.phase, reason: reason, deadline: deadline))
+        }
+        while !deadline.expired, case .evict(let claim) = try ledger.planSpare(like: nil, limit: spareLimit) {
+            report.collected.append(try await collect(claim, previousPhase: .spare, reason: .excessSpare, deadline: deadline))
         }
         for device in devices where !recorded.contains(device.udid) && !damaged.contains(device.udid) && ledger.record(device.udid) == nil
             && isSettled(home.deviceFolder(device.udid)) {
             let stray = SimRecord(udid: device.udid, name: device.name, deviceType: device.deviceType, runtime: device.runtime,
                                   setPath: home.deviceSet.path, phase: .deleting, policy: .ephemeral, profile: .stock, idleSeconds: 0)
-            report.collected.append(await collect(stray, reason: .unrecorded, deadline: deadline))
+            guard let claim = try ledger.claimRetirement(stray, policy: .delete, origin: .unrecorded, when: {
+                !hosts.isRunning(udid: $0.udid) && isSettled(home.deviceFolder($0.udid))
+            }) else { continue }
+            report.collected.append(try await collect(claim, previousPhase: .deleting, reason: .unrecorded, deadline: deadline))
         }
-        for udid in ghostFolders(excluding: present) {
+        for udid in ghostFolders(excluding: present) where !recorded.contains(udid) && !damaged.contains(udid) {
             let ghost = SimRecord(udid: udid, name: "", deviceType: "", runtime: "", setPath: home.deviceSet.path, phase: .deleting,
                                   policy: .ephemeral, profile: .stock, idleSeconds: 0)
-            report.collected.append(await collect(ghost, reason: .ghost, deadline: deadline))
+            guard let claim = try ledger.claimRetirement(ghost, policy: .delete, origin: .unrecorded, when: {
+                !hosts.isRunning(udid: $0.udid) && !PathProbe.exists(home.deviceFolder($0.udid).appendingPathComponent("device.plist").path)
+            }) else { continue }
+            report.collected.append(try await collect(claim, previousPhase: .deleting, reason: .ghost, deadline: deadline))
         }
 
         let tombstones = ledger.tombstones()
@@ -51,10 +61,12 @@ extension Fleet {
     }
 
     private func reasonToCollect(_ record: SimRecord, devicePresent: Bool) -> GCReport.Reason? {
+        guard !record.transitioning else { return nil }
         if record.phase == .deleting { return ProcessClaim.deleting.isHeld(record.holder) ? nil : .interruptedDelete }
-        if !devicePresent { return .deviceMissing }
+        if record.phase == .spare, ProcessClaim.warming.isHeld(record.holder) { return nil }
+        if !devicePresent { return hosts.isRunning(udid: record.udid) ? nil : .deviceMissing }
         if record.phase == .spare, ProcessClaim.warming.isAbandoned(record.holder) { return .abandonedSpare }
-        return nil
+        return isIdle(record) ? .idle : nil
     }
 
     private func reapStrayProcesses(records: [SimRecord], deadline: Deadline) async -> [GCReport.Collected] {
@@ -64,12 +76,21 @@ extension Fleet {
         }
         var collected: [GCReport.Collected] = []
         for udid in Set(mine.map(\.udid)).sorted() {
-            guard !(await reapOrphans(udid, deadline: deadline)).isEmpty else { continue }
+            let record = records.first { $0.udid == udid }
+            let reaped = await reapOrphans(udid, deadline: deadline) {
+                guard !hosts.isRunning(udid: udid), ledger.record(udid) == record else { return false }
+                guard let record else {
+                    let folder = home.deviceFolder(udid)
+                    return !PathProbe.exists(home.record(udid).path) && (!PathProbe.exists(folder.path) || isSettled(folder))
+                }
+                return !record.transitioning && record.phase != .deleting
+                    && !(record.phase == .spare && ProcessClaim.warming.isHeld(record.holder))
+            }
+            guard !reaped.isEmpty else { continue }
             let limit = deadline.sooner(of: .seconds(3))
             while !limit.expired, !processes.carrying(udid).isEmpty {
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            let record = records.first { $0.udid == udid }
             collected.append(GCReport.Collected(
                 udid: udid, name: record?.name ?? ledger.tombstone(udid)?.name, reason: .orphanProcesses, policy: record == nil ? .delete : .keep,
                 freedBytes: 0, leftovers: processes.carrying(udid).map(\.summary)))
@@ -81,17 +102,10 @@ extension Fleet {
         record.phase == .leased && Date() > record.lastUsedAt.addingTimeInterval(TimeInterval(record.idleSeconds)) && !hosts.isRunning(udid: record.udid)
     }
 
-    private func collect(_ record: SimRecord, reason: GCReport.Reason, deadline: Deadline) async -> GCReport.Collected {
-        await hosts.stop(udid: record.udid, deadline: deadline)
-        let outcome = await erase(record, deadline: deadline)
-        return GCReport.Collected(udid: record.udid, name: record.name.isEmpty ? nil : record.name, reason: reason, policy: .delete,
-                                  freedBytes: outcome.freedBytes, leftovers: outcome.leftovers)
-    }
-
-    private func retire(_ record: SimRecord, deadline: Deadline) async throws -> GCReport.Collected {
-        let result = try await down(record.udid, policy: nil, deadline: deadline)
-        return GCReport.Collected(udid: record.udid, name: record.name, reason: .idle, policy: result.policy, freedBytes: result.freedBytes,
-                                  leftovers: result.leftovers)
+    private func collect(_ claim: SimRecord, previousPhase: SimPhase, reason: GCReport.Reason, deadline: Deadline) async throws -> GCReport.Collected {
+        let result = try await retire(claim, previousPhase: previousPhase, deadline: deadline)
+        return GCReport.Collected(udid: claim.udid, name: claim.name.isEmpty ? nil : claim.name, reason: reason, policy: result.policy,
+                                  freedBytes: result.freedBytes, leftovers: result.leftovers)
     }
 
     private func isSettled(_ folder: URL) -> Bool {
@@ -109,7 +123,7 @@ extension Fleet {
     }
 
     private func collectLate(_ tombstone: Tombstone) async -> GCReport.Collected? {
-        guard ledger.record(tombstone.udid) == nil else { return nil }
+        guard !PathProbe.exists(home.record(tombstone.udid).path), !hosts.isRunning(udid: tombstone.udid) else { return nil }
         let late = sweeper.lateLeftovers(tombstone.udid)
         guard !late.isEmpty else { return nil }
         let freed = await sweeper.remove(late)

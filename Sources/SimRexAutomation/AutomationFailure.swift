@@ -36,6 +36,11 @@ enum AutomationFailure {
         ToolFailure("automation_down", detail, hint: "retry in a few seconds; sim_status shows the automation rung", retryable: true)
     }
 
+    static func outcomeUnknown(_ detail: String) -> ToolFailure {
+        ToolFailure("outcome_unknown", "the input may have taken effect in full or in part: \(detail)",
+                    hint: "do not repeat the action; call ui_describe or ui_wait to check the result before sending more input")
+    }
+
     static func unavailable(_ detail: String, hint: String) -> ToolFailure {
         ToolFailure("automation_unavailable", detail, hint: hint)
     }
@@ -71,7 +76,7 @@ enum AutomationFailure {
         let raw = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = internalWording.reduce(raw) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
         if raw.contains("found no element") { return elementNotFound(text) }
-        if raw.contains("moved before") {
+        if raw.hasSuffix("moved before the write, so nothing was written") {
             return ToolFailure(elementMovingCode, text, hint: "it is still animating or partly off screen: call ui_wait with no selector, or ui_swipe it into view, then retry",
                                retryable: true)
         }

@@ -7,12 +7,19 @@ extension PaneCoordinator {
         var typed: [TerminalKey] = []
         var changed = false
         for event in events {
+            if case .kittySupported(let supported) = event {
+                stage?.kittySupported(supported)
+                continue
+            }
+            if typing.deferWhileFocusing(event) { continue }
             if case .key(let key) = event, isTyping, key != TypeModeMap.leaveKey {
                 typed.append(key)
                 continue
             }
-            type(typed)
-            typed = []
+            if !typed.isEmpty {
+                type(typed)
+                typed.removeAll(keepingCapacity: true)
+            }
             if case .pointer(let report) = event {
                 point(report)
                 continue
@@ -21,19 +28,76 @@ extension PaneCoordinator {
             switch event {
             case .key(let key): press(key)
             case .paste(let text): paste(text)
-            case .focus(let focused): if !focused, let lifted = gesture.cancel() { perform(lifted) }
+            case .focus(let focused):
+                terminalFocused = focused
+                if !focused {
+                    cancelFocusCheck()
+                    if let lifted = gesture.cancel() { perform(lifted) }
+                }
+                stage?.setFocused(focused)
             case .resize(let size): resized(to: size)
-            case .pointer: break
+            case .pointer, .kittySupported: break
             }
         }
-        type(typed)
+        if !typed.isEmpty { type(typed) }
         if changed { draw() }
+    }
+
+    func setTyping(_ enabled: Bool) {
+        cancelFocusCheck()
+        typing.setManual(enabled)
+    }
+
+    func cancelFocusCheck() {
+        focusTask?.cancel()
+        focusTask = nil
+        typing.cancelTap()
+    }
+
+    private func checkFocus(after tap: Int) {
+        guard typing.tap == tap, let sim else { return }
+        focusTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            var focused = try? await sim.call("ui_describe", ["max_elements": 1])["text_focused"].boolValue
+            if !Task.isCancelled, focused != true, self.typing.hasInput {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                focused = try? await sim.call("ui_describe", ["max_elements": 1])["text_focused"].boolValue
+            }
+            guard !Task.isCancelled, self.phase == .live, self.mode == .screen, self.prompt == nil else { return }
+            self.focusTask = nil
+            let pending = self.typing.confirm(focused, after: tap)
+            if !pending.isEmpty {
+                if self.isTyping || (focused == false && pending.count == 1) {
+                    self.receive(pending)
+                } else {
+                    self.post(.info("Text not sent", hint: "focus a field or press i for type mode"))
+                }
+            }
+            self.draw()
+        }
     }
 
     func perform(_ action: PointerGesture.Action) {
         switch action {
         case .touch(let phase, let point):
-            inputs?.submit(HostMethod.inputTouch, ["phase": .string(phase.rawValue), "x": .number(point.x), "y": .number(point.y)], merges: phase == .move)
+            stage?.showTouch(kind: "touch", phase: phase.rawValue, at: point, client: "pane")
+            let arguments: JSONValue = ["phase": .string(phase.rawValue), "x": .number(point.x), "y": .number(point.y)]
+            if let tap = typing.tap, phase != .move {
+                inputs?.submit(HostMethod.inputTouch, arguments) { [weak self] outcome in
+                    guard let self else { return }
+                    switch outcome {
+                    case .success:
+                        if phase == .up { self.checkFocus(after: tap) }
+                    case .failure(let failure):
+                        if self.typing.tap == tap { self.cancelFocusCheck() }
+                        self.post(.failure(failure))
+                    }
+                }
+            } else {
+                inputs?.submit(HostMethod.inputTouch, arguments, merges: phase == .move)
+            }
         case .pinch(let phase, let first, let second):
             inputs?.submit(HostMethod.inputPinch, ["phase": .string(phase.rawValue), "x1": .number(first.x), "y1": .number(first.y),
                                                    "x2": .number(second.x), "y2": .number(second.y)], merges: phase == .move)
@@ -43,10 +107,18 @@ extension PaneCoordinator {
     }
 
     private var isTyping: Bool {
-        typeMode && mode == .screen && phase == .live && prompt == nil
+        typing.active && mode == .screen && phase == .live && prompt == nil
     }
 
     private func press(_ key: TerminalKey) {
+        cancelFocusCheck()
+        if quitting {
+            if key == .escape {
+                quitting = false
+                clearNotice()
+            }
+            return
+        }
         if let prompt {
             if let answer = prompt.answer(to: key) { settle(answer) }
             return
@@ -61,6 +133,7 @@ extension PaneCoordinator {
         case .leaving:
             break
         case .live:
+            showControl("You")
             if Self.quitKeys.contains(key) { askToQuit() } else { pressLive(key) }
         }
     }
@@ -84,7 +157,9 @@ extension PaneCoordinator {
 
     private func pressOnScreen(_ key: TerminalKey) {
         switch key {
-        case TypeModeMap.leaveKey: typeMode = false
+        case TypeModeMap.leaveKey:
+            setTyping(false)
+            clearNotice()
         case .character("h"): pressButton(.home)
         case .character("k"): pressButton(.lock)
         case .character("r"): rotate()
@@ -92,7 +167,7 @@ extension PaneCoordinator {
         case .character("+"), .character("="): stepTextSize(by: 1)
         case .character("-"): stepTextSize(by: -1)
         case .character("i"):
-            typeMode = true
+            setTyping(true)
             clearNotice()
         case .character("v"): show(.services)
         case .character("l"): show(.logs)
@@ -107,10 +182,20 @@ extension PaneCoordinator {
             if phase == .live, mode == .screen { post(.info("Pasted text was not sent", hint: "press i for type mode, then paste again")) }
             return
         }
-        inputs?.submit(HostMethod.inputText, ["text": .string(text)])
+        cancelFocusCheck()
+        showControl("You")
+        post(.info("Pasting…"))
+        inputs?.submit(HostMethod.inputText, ["text": .string(text), "paste": true]) { [weak self] outcome in
+            switch outcome {
+            case .success: self?.post(.success("Paste sent"), for: .seconds(1))
+            case .failure(let failure): self?.post(.failure(failure))
+            }
+        }
     }
 
     private func type(_ keys: [TerminalKey]) {
+        cancelFocusCheck()
+        showControl("You")
         for stroke in TypeModeMap.keystrokes(for: keys) {
             switch stroke {
             case .text(let text):
@@ -134,16 +219,29 @@ extension PaneCoordinator {
     private func point(_ report: PointerReport) {
         guard let stage else { return }
         stage.pointerSeen(report)
-        guard phase == .live, mode == .screen, prompt == nil else { return }
+        guard phase == .live, mode == .screen, isVisible, prompt == nil, !quitting else { return }
         let place = stage.locate(report)
-        if let action = gesture.handle(report.kind, option: report.option, inside: place.inside, nearest: place.nearest) { perform(action) }
+        guard let action = gesture.handle(report.kind, option: report.option, inside: place.inside, nearest: place.nearest) else { return }
+        showControl("You")
+        switch action {
+        case .touch(.down, _):
+            cancelFocusCheck()
+            typing.beginTap()
+        case .touch(.up, _) where report.kind == .release && place.inside != nil:
+            break
+        default:
+            cancelFocusCheck()
+        }
+        perform(action)
     }
 
     private func pressButton(_ button: HardwareButton) {
+        post(.info("Pressing \(button.rawValue)…"), for: .seconds(1))
         commands?.submit(HostMethod.inputButton, ["button": .string(button.rawValue)])
     }
 
     private func rotate() {
+        post(.info("Rotating…"), for: .seconds(2))
         let landscape = heldLandscape ?? (stage.map { $0.orientation != .portrait } ?? false)
         heldLandscape = !landscape
         let turned = landscape ? DeviceOrientation.portrait : .landscapeLeft
@@ -164,6 +262,7 @@ extension PaneCoordinator {
     }
 
     private func set(_ change: JSONValue) {
+        post(.info(change["appearance"].isNull ? "Changing text size…" : "Changing appearance…"))
         commands?.submit("device_set", change) { [weak self] outcome in
             guard let self else { return }
             switch outcome {

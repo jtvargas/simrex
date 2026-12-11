@@ -19,7 +19,7 @@ struct ServicesCommand: ToolCommand {
     static let configuration = CommandConfiguration(
         commandName: "services",
         abstract: "See and switch Apple background services while the simulator runs.",
-        discussion: "status lists what is on and off; on and off switch features, categories or launchd labels; require starts what features need and checks them; doctor checks features without changing anything.")
+        discussion: "status shows disabled, enabled, loaded and running services. For on and off, qualify shared names: feature:icloud switches iCloud sync; category:icloud switches the entire category. require starts and checks features; doctor checks without changing anything. Both prefer features for unqualified names.")
 
     @Argument(help: "Simulator name or UDID.")
     var sim: String
@@ -27,7 +27,7 @@ struct ServicesCommand: ToolCommand {
     @Argument(help: "status, on, off, require or doctor.")
     var action: Action = .status
 
-    @Argument(help: "Feature ids (push, storekit, …), category ids, or launchd labels (com.apple.…).")
+    @Argument(help: "Features (push, feature:icloud), categories (store, category:icloud), or launchd labels (com.apple.apsd).")
     var ids: [String] = []
 
     @Option(help: "How much status shows: categories, features or daemons.")
@@ -43,13 +43,13 @@ struct ServicesCommand: ToolCommand {
     var waiting: String? { action == .status || action == .doctor ? nil : "switching services of \(sim)" }
 
     func request() -> ToolRequest {
-        let labels = ids.filter { $0.contains(".") }
-        let features = ids.filter { !$0.contains(".") }
         let saved: JSONValue? = persist ? true : nil
         switch action {
         case .status:
             return ToolRequest("services_status", .fields(["sim": .string(sim), "detail": detail.map { .string($0.rawValue) }]))
         case .on, .off:
+            let labels = ids.filter { $0.contains(".") }
+            let features = ids.filter { !$0.contains(".") }
             return ToolRequest(action == .on ? "services_enable" : "services_disable",
                                .fields(["sim": .string(sim), "features": JSONValue(features), "labels": JSONValue(labels), "persist": saved]), reason: reason.reason)
         case .require:
@@ -66,9 +66,5 @@ struct ServicesCommand: ToolCommand {
         case .require: ServicesFormat.required(result, sim: sim)
         case .doctor: ServicesFormat.doctor(result, sim: sim)
         }
-    }
-
-    func succeeded(_ result: JSONValue) -> Bool {
-        result["ok"].boolValue != false
     }
 }

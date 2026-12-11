@@ -13,6 +13,7 @@ public actor Fleet: FootprintRecording, ProfileRecording {
     let sweeper: Sweeper
     let audit: Audit
     let processes: ProcessProbe
+    let spareLimit = max(0, ProcessInfo.processInfo.environment["SIMREX_SPARE_LIMIT"].flatMap(Int.init) ?? 1)
 
     public init(home: Home, toolchain: Toolchain, runner: any CommandRunning, services: any ServiceProvisioning, hosts: any HostControlling) {
         let layout = HostLayout.system
@@ -25,24 +26,27 @@ public actor Fleet: FootprintRecording, ProfileRecording {
         self.layout = layout
         self.ledger = ledger
         simctl = Simctl(toolchain: toolchain, runner: runner, setPath: home.deviceSet.path)
-        sweeper = Sweeper(home: home, layout: layout, ledger: ledger)
+        sweeper = Sweeper(home: home, layout: layout)
         processes = .system
         audit = Audit(home: home, layout: layout, runner: runner, probe: .system)
     }
 
     public func list(includeSpares: Bool) async throws -> [SimRecord] {
-        try ledger.all().filter { includeSpares || $0.phase != .spare }
+        try ledger.snapshot(includeSpares: includeSpares).records
     }
 
     public func resolve(_ handle: String) async throws -> SimRecord {
         guard let match = try lookup(handle) else {
             throw ToolFailure("sim_not_found", "no simulator matches '\(handle)'", hint: "call sim_list to see the handles, or sim_up to start one")
         }
+        guard match.phase != .deleting, !(match.phase == .kept && match.transitioning) else {
+            throw Ledger.conflict(match.udid)
+        }
         return match
     }
 
     public func touch(_ udid: String) async {
-        _ = try? ledger.update(udid) { $0.lastUsedAt = Date() }
+        _ = try? ledger.update(udid) { if $0.phase == .leased { $0.lastUsedAt = Date() } }
     }
 
     public func record(paths: [String], for udid: String) async {
@@ -51,8 +55,15 @@ public actor Fleet: FootprintRecording, ProfileRecording {
         }
     }
 
-    public func saveProfile(_ profile: ProfileSpec, for udid: String) async {
-        _ = try? ledger.update(udid) { $0.profile = profile }
+    public func saveProfile(_ profile: ProfileSpec, for udid: String) async throws {
+        let saved = try ledger.update(udid) { record in
+            guard record.phase != .deleting else { throw Ledger.conflict(udid) }
+            record.profile = profile
+        }
+        guard saved != nil else {
+            throw ToolFailure("sim_not_found", "the profile could not be saved because the record for \(udid) is missing",
+                              hint: "call sim_list to see the available simulators")
+        }
     }
 
     func lookup(_ handle: String) throws -> SimRecord? {

@@ -5,13 +5,15 @@ struct RequestBoard {
     struct Entry {
         let client: Int
         let request: Int
-        let mutates: Bool
+        let lane: ToolLanes.Lane
+        let gate: Gate?
+        let paneInput: HumanControl.Input?
+        let agentMutation: Bool
         let revision: Int
         let job: ToolJob
     }
 
     private var entries: [Int: Entry] = [:]
-    private var open: [Int: Int] = [:]
     private var lastTicket = 0
 
     mutating func ticket() -> Int {
@@ -19,19 +21,20 @@ struct RequestBoard {
         return lastTicket
     }
 
-    func inFlight(of client: Int) -> Int {
-        open[client] ?? 0
+    var hasPaneInput: Bool { entries.values.contains { $0.paneInput != nil } }
+
+    func yieldToHuman() {
+        for entry in entries.values where entry.agentMutation { entry.job.yieldToHuman() }
     }
+
+    subscript(ticket: Int) -> Entry? { entries[ticket] }
 
     mutating func track(_ entry: Entry, as ticket: Int) {
         entries[ticket] = entry
-        open[entry.client, default: 0] += 1
     }
 
     mutating func close(_ ticket: Int) -> Entry? {
-        guard let entry = entries.removeValue(forKey: ticket) else { return nil }
-        open[entry.client] = open[entry.client].flatMap { $0 > 1 ? $0 - 1 : nil }
-        return entry
+        entries.removeValue(forKey: ticket)
     }
 
     func cancel(client: Int, request: Int) -> Bool {
@@ -47,7 +50,6 @@ struct RequestBoard {
     mutating func abandonAll() {
         for entry in entries.values { entry.job.abandon() }
         entries = [:]
-        open = [:]
     }
 }
 

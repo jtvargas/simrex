@@ -36,9 +36,9 @@ simrex services demo on search                 # by category
 simrex services demo off search
 ```
 
-A change takes about a second and needs no reboot. It lasts until the simulator shuts down. Add `--persist` to save it to the simulator's profile.
+`simrex enable push storekit` runs `require` for the project. Add `--persist` to save the change across boots. `require` and `doctor` prefer features; `on` and `off` need an explicit scope when names overlap, e.g. `feature:icloud` or `category:icloud`.
 
-`require` is the one to use from an agent or a test script: name the features the test touches (`push`, `storekit`, `icloud`, `healthkit`, `siri`, `search`, …) and SimRex starts the services behind them and reports each one.
+`status --detail daemons` distinguishes disabled, enabled but not loaded, loaded and running. A loaded on-demand service may have no PID. `require` checks readiness, not end-to-end delivery. A failed live load can require a reboot; failed checks exit nonzero.
 
 ## What cannot work right now
 

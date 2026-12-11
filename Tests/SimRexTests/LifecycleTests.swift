@@ -46,6 +46,91 @@ import Testing
         #expect(ledger.record("LATE") == nil)
     }
 
+    @Test func renewalInvalidatesCleanupAndDeletionExcludesResume() throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ledger = Ledger(home: Home(root: folder))
+        let sim = Self.record(UUID().uuidString, name: "shared")
+        _ = try ledger.insert(sim)
+        let acquire = try Acquisition(UpRequest(name: sim.udid.lowercased(), project: "/elsewhere"))
+        let legacy = try #require(try acquire.existing(in: ledger.all()))
+        let first = try ledger.finishTransition(acquire.renew(legacy, in: ledger, profile: nil))
+        #expect(first.project == sim.project)
+        #expect(first.generation != nil)
+        let starting = try acquire.renew(first, in: ledger, profile: nil)
+        #expect(try ledger.claimRetirement(starting, policy: .delete) == nil)
+        let second = try ledger.finishTransition(starting)
+        #expect(second.generation != first.generation)
+        #expect(try ledger.claimRetirement(first, policy: .delete) == nil)
+        #expect(try ledger.claimRetirement(first, policy: .keep) == nil)
+        let deleting = try #require(try ledger.claimRetirement(second, policy: .delete))
+        #expect(throws: ToolFailure.self) { try acquire.renew(second, in: ledger, profile: nil) }
+        #expect(try ledger.claimRetirement(deleting, policy: .delete) == nil)
+        #expect(ledger.record(sim.udid)?.phase == .deleting)
+    }
+
+    @Test func projectAliasesCannotLeaseTwoSparesOrChangeAnExplicitTarget() throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ledger = Ledger(home: Home(root: folder))
+        let project = folder.appendingPathComponent("project")
+        let alias = folder.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: project)
+        var spare = Self.record(UUID().uuidString, name: "spare")
+        spare.phase = .spare
+        spare.holder = nil
+        _ = try ledger.insert(spare)
+        spare.udid = UUID().uuidString
+        _ = try ledger.insert(spare)
+        let target = DeviceTarget(deviceType: spare.deviceType, runtime: spare.runtime)
+        let first = try Acquisition(UpRequest(project: alias.path))
+        let other = try Acquisition(UpRequest(project: project.path))
+        let lease = try #require(try first.leaseSpare(in: ledger, name: "demo", target: target, profile: spare.profile))
+        #expect(lease.generation != nil)
+        #expect(try other.leaseSpare(in: ledger, name: "other", target: target, profile: spare.profile) == nil)
+        #expect(try other.existing(in: ledger.all())?.udid == lease.udid)
+        let wrongDevice = try Acquisition(UpRequest(name: "demo", device: "iPhone 17"))
+        let wrongOS = try Acquisition(UpRequest(name: lease.udid, os: "26.4"))
+        #expect(throws: ToolFailure.self) { try wrongDevice.existing(in: ledger.all()) }
+        #expect(throws: ToolFailure.self) { try wrongOS.existing(in: ledger.all()) }
+    }
+
+    @Test func spareCapacityCountsConcurrentWarmersAndEvictsOnlyUnclaimedLRU() async throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ledger = Ledger(home: Home(root: folder))
+        let writers = (0..<4).map { index in
+            Task.detached {
+                var spare = Self.record("S\(index)", name: "spare")
+                spare.phase = .spare
+                spare.runtime = "runtime-\(index)"
+                spare.holder = ProcessClaim.warming.mark()
+                return try ledger.admitSpare(spare, limit: 3)
+            }
+        }
+        for writer in writers { _ = try await writer.value }
+        let spares = try ledger.all()
+        try #require(spares.count == 3)
+        guard case .done = try ledger.planSpare(like: nil, limit: 0) else {
+            Issue.record("evicted a live warmer")
+            return
+        }
+        try ledger.update(spares[1].udid) { $0.holder = nil; $0.lastUsedAt.addTimeInterval(20) }
+        try ledger.update(spares[2].udid) { $0.holder = nil; $0.lastUsedAt.addTimeInterval(10) }
+        guard case .evict(let victim) = try ledger.planSpare(like: Self.record("NEW", name: "new"), limit: 3) else {
+            Issue.record("a new configuration did not displace the least recently used spare")
+            return
+        }
+        #expect(victim.udid == spares[2].udid)
+        #expect(ledger.record(victim.udid)?.phase == .deleting)
+        guard case .evict(let last) = try ledger.planSpare(like: nil, limit: 0) else {
+            Issue.record("disabling spares did not release the remaining ready device")
+            return
+        }
+        #expect(last.udid == spares[1].udid)
+    }
+
     @Test func ledgerNamesDamagedRecordsAndSalvagesTheirPaths() throws {
         let folder = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -57,8 +142,9 @@ import Testing
         try whole.prefix(120).write(to: home.record("CUT"))
         try Data(#"{"udid": "DRIFT", "paths": ["/private/var/tmp/com.apple.launchd.Cs3jFaZNZZ"]}"#.utf8).write(to: home.record("DRIFT"))
 
-        #expect(try ledger.all().map(\.udid) == ["GOOD"])
-        #expect(ledger.unreadable() == ["CUT", "DRIFT"])
+        let (records, damaged) = try ledger.snapshot()
+        #expect(records.map(\.udid) == ["GOOD"])
+        #expect(damaged == ["CUT", "DRIFT"])
         #expect(ledger.salvagedPaths("DRIFT") == ["/private/var/tmp/com.apple.launchd.Cs3jFaZNZZ"])
         #expect(ledger.salvagedPaths("CUT").isEmpty)
     }

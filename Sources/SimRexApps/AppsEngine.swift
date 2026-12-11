@@ -26,6 +26,8 @@ struct AppsEngine: HostEngine {
     }
 
     func status() async -> JSONValue {
-        ["log_focus": JSONValue(focus.executables)]
+        var result: JSONValue = ["log_focus": JSONValue(focus.executables)]
+        if let progress = builder.progress { result["progress"] = progress }
+        return result
     }
 }

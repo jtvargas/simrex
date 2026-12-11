@@ -12,11 +12,13 @@ struct ButtonTool: UITool {
     func handle(_ call: ToolCall) async throws -> JSONValue {
         let button = try call.decode(Params.self).button
         let client = call.client, deadline = call.deadline
-        if try await !driver.throughDisplay({ try await $0.press(button, by: client) }) {
-            let fallback = try Self.companionButton(button)
-            try await driver.ladder.run(deadline) { try await $0.perform(.button(fallback), deadline: deadline) }
+        let result: JSONValue = ["pressed": .string(button.rawValue)]
+        if let input = driver.input, try await UIDriver.throughDisplay({ try await input.press(button, by: client) }) { return result }
+        let fallback = try Self.companionButton(button)
+        try await driver.ladder.run(deadline, .mutation) {
+            try await driver.perform(.button(fallback), by: client, on: $0, deadline: deadline)
         }
-        return ["pressed": .string(button.rawValue)]
+        return result
     }
 
     private static func companionButton(_ button: HardwareButton) throws -> CompanionButton {

@@ -64,6 +64,15 @@ struct DeviceCatalog: Sendable {
         return Self.unique(ordered.flatMap(\.supportedDeviceTypes).map(\.name))
     }
 
+    static func matches(_ record: SimRecord, device: String?, os: String?) -> Bool {
+        if let device, device.caseInsensitiveCompare(record.deviceType) != .orderedSame,
+           normalized(device) != normalized(shortIdentifier(record.deviceType)) { return false }
+        guard let os else { return true }
+        let wanted = normalized(os)
+        return record.runtime.caseInsensitiveCompare(os) == .orderedSame || normalized(shortIdentifier(record.runtime)) == wanted
+            || normalized(record.osVersion) == wanted || record.osVersion.split(separator: " ").last.map(String.init) == os
+    }
+
     private static func matches(_ runtime: SimRuntime, _ os: String) -> Bool {
         let wanted = normalized(os)
         return normalized(runtime.name) == wanted || runtime.identifier.lowercased() == os.lowercased() || runtime.version == os

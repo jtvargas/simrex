@@ -45,14 +45,33 @@ public final class PaneDock {
             }
         }
 
-        func host(among windows: [HostWindow], current: CGWindowID?) -> HostWindow? {
-            let held = windows.first { $0.id == current }
-            let sightings = windows.map { sighting(hostTitle: $0.title) }
-            for wanted in [Sighting.shown, .unknown] {
-                if let held, sighting(hostTitle: held.title) == wanted { return held }
-                if let index = sightings.firstIndex(of: wanted) { return windows[index] }
+        @MainActor package func visibleInClient(_ bundleID: String) -> Bool {
+            let clients = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            return clients.isEmpty || clients.contains { client in
+                let windows = HostWindows.windows(of: client.processIdentifier)
+                return host(among: windows, current: nil).map { isDisplayed(hostTitle: $0.title) } ?? false
             }
-            return held
+        }
+
+        func host(among windows: [HostWindow], current: CGWindowID?) -> HostWindow? {
+            let hasSessions = windows.contains { $0.title?.contains(Self.separator) == true }
+            var held: HostWindow?
+            var match: HostWindow?
+            var unknown: HostWindow?
+            for window in windows {
+                if hasSessions && window.title?.contains(Self.separator) != true { continue }
+                let currentWindow = window.id == current
+                if currentWindow { held = window }
+                switch sighting(hostTitle: window.title) {
+                case .shown:
+                    if currentWindow { return window }
+                    if match == nil { match = window }
+                case .unknown:
+                    if currentWindow || unknown == nil { unknown = window }
+                case .elsewhere: break
+                }
+            }
+            return match ?? unknown ?? held
         }
     }
 
@@ -214,7 +233,8 @@ public final class PaneDock {
             hostState = state
             pace.poke(at: now)
         }
-        guard let state, state.onScreen, placement.isDisplayed(hostTitle: state.title) else { return hide() }
+        guard let state, state.onScreen, state.bounds.width >= paneSize.width, state.bounds.height >= paneSize.height,
+              placement.isDisplayed(hostTitle: state.title) else { return hide() }
         hostBounds = state.bounds
         updateLayout()
         guard let origin = locator.origin else { return hide() }
@@ -242,14 +262,18 @@ public final class PaneDock {
 
     private func searchedState() -> HostWindowState? {
         guard let pid = pinnedPid() ?? host?.pid else { return nil }
-        let windows = HostWindows.windows(of: pid)
-        if let found = placement.host(among: windows, current: host?.window), found.id != host?.window {
+        let windows = HostWindows.windows(of: pid).filter { window in
+            let scale = HostWindows.scale(at: CGPoint(x: window.bounds.midX, y: window.bounds.midY)) ?? self.scale
+            return window.bounds.width * scale >= panePixels.width && window.bounds.height * scale >= panePixels.height
+        }
+        guard let found = placement.host(among: windows, current: host?.window) else { return nil }
+        if found.id != host?.window {
             host = (found.id, pid)
             hostBounds = found.bounds
             locator.forgetMeasurement()
             updateScale()
         }
-        return windows.first { $0.id == host?.window }.map { HostWindowState(bounds: $0.bounds, onScreen: true, title: $0.title) }
+        return HostWindowState(bounds: found.bounds, onScreen: true, title: found.title)
     }
 
     private func pinnedPid() -> pid_t? {

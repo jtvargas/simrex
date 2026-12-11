@@ -45,18 +45,24 @@ public struct PaneTools: Sendable {
         let arguments: OpenArguments = try call.decode()
         let record = try await resolve(arguments.sim)
         let rex = try rex()
-        let label = PaneTools.label(for: record.name)
+        let label = PaneTools.label(for: record.udid)
         let registered = Set(PaneRegistry(home: home).entries(udid: record.udid).map(\.block))
         let blocks = try await rex.blocks(deadline: call.deadline)
         if let existing = blocks.first(where: { $0.placed && ($0.label == label || registered.contains($0.id)) }) {
             return ["block_id": .string(existing.id), "reused": true, "hidden": .bool(try await isHidden(existing.id, rex, call.deadline))]
         }
         let side = SplitSide(rawValue: arguments.split ?? "right") ?? .right
+        var variables = [Self.homeVariable: home.root.path, "DEVELOPER_DIR": toolchain.developerDir]
+        for key in ["SIMREX_RENDERER", "SIMREX_SPARE_LIMIT", "SIMREX_IDB_COMPANION"] {
+            variables[key] = ProcessInfo.processInfo.environment[key]
+        }
         let block = try await rex.split(side: side, ratio: side == .right ? 38 : 50, focus: arguments.focus ?? false, label: label,
                                         directory: FileManager.default.currentDirectoryPath,
                                         command: [toolchain.selfPath, "attach", record.udid],
-                                        variables: [Self.homeVariable: home.root.path], deadline: call.deadline)
-        let rivals = try await rex.blocks(deadline: call.deadline).filter { $0.placed && $0.label == label }.map(\.id)
+                                        variables: variables, deadline: call.deadline)
+        let current = try await rex.blocks(deadline: call.deadline)
+        let attached = Set(PaneRegistry(home: home).entries(udid: record.udid).map(\.block))
+        let rivals = current.filter { $0.placed && ($0.label == label || attached.contains($0.id)) }.map(\.id)
         if let first = rivals.min(), first != block, rivals.contains(block) {
             try await rex.close(block: block, deadline: call.deadline)
             return ["block_id": .string(first), "reused": true, "hidden": .bool(try await isHidden(first, rex, call.deadline))]
@@ -68,7 +74,7 @@ public struct PaneTools: Sendable {
         let arguments: CloseArguments = try call.decode()
         let record = try await resolve(arguments.sim)
         let rex = try rex()
-        let label = PaneTools.label(for: record.name)
+        let label = PaneTools.label(for: record.udid)
         let registered = Set(PaneRegistry(home: home).entries(udid: record.udid).map(\.block))
         let open = try await rex.blocks(deadline: call.deadline).filter { $0.label == label || registered.contains($0.id) }
         for block in open { try await rex.close(block: block.id, deadline: call.deadline) }

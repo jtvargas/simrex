@@ -7,7 +7,7 @@ public func makeInputEngine(_ context: SimContext) -> any HostEngine & InputInje
     InputEngine(context: context)
 }
 
-public final class InputEngine: HostEngine, InputInjecting {
+public final class InputEngine: HostEngine, InputInjecting, AutomationInputChecking {
     private static let buttonHold = Duration.milliseconds(90)
     private static let rotationSettle = Duration.seconds(2)
 
@@ -39,6 +39,7 @@ public final class InputEngine: HostEngine, InputInjecting {
     public func stop() async {
         guard let running = session.withLock({ current -> Session? in defer { current = nil }; return current }) else { return }
         await running.touches.releaseAll()
+        await running.keyboard.stop()
         running.link.close()
     }
 
@@ -56,7 +57,13 @@ public final class InputEngine: HostEngine, InputInjecting {
     }
 
     public func clientDisconnected(_ client: ClientInfo) async {
-        await session.withLock { $0 }?.touches.release(client: client.id)
+        guard let running = session.withLock({ $0 }) else { return }
+        await running.touches.release(client: client.id)
+        await running.keyboard.release(client: client.id)
+    }
+
+    public func checkAutomationInput(by client: ClientInfo) async throws {
+        try await session.withLock { $0 }?.touches.checkAutomationInput(by: client)
     }
 
     public func touch(_ phase: TouchPhase, at point: UnitPoint, by client: ClientInfo) async throws {
@@ -80,11 +87,11 @@ public final class InputEngine: HostEngine, InputInjecting {
     }
 
     public func key(usage: UInt32, down: Bool, by client: ClientInfo) async throws {
-        try await running().keyboard.key(usage: usage, down: down)
+        try await running().keyboard.key(usage: usage, down: down, by: client.id)
     }
 
     public func type(_ text: String, by client: ClientInfo) async throws {
-        try await running().keyboard.type(text)
+        try await running().keyboard.type(text, by: client.id)
     }
 
     public func rotate(to orientation: DeviceOrientation) async throws {
@@ -109,7 +116,8 @@ public final class InputEngine: HostEngine, InputInjecting {
             },
             HostMethod.inputPinch: { [self] call in
                 let params = try call.decode(PinchParams.self)
-                try await running().touches.pinch(params.phase, first: UnitPoint(x: params.x1, y: params.y1), second: UnitPoint(x: params.x2, y: params.y2))
+                try await running().touches.pinch(params.phase, first: UnitPoint(x: params.x1, y: params.y1),
+                                                  second: UnitPoint(x: params.x2, y: params.y2), by: call.client)
                 return Self.done
             },
             HostMethod.inputScroll: { [self] call in
@@ -124,7 +132,7 @@ public final class InputEngine: HostEngine, InputInjecting {
             },
             HostMethod.inputText: { [self] call in
                 let params = try call.decode(TextParams.self)
-                try await type(params.text, by: call.client)
+                try await running().keyboard.type(params.text, paste: params.paste ?? false, by: call.client.id)
                 return Self.done
             },
             HostMethod.inputButton: { [self] call in
@@ -198,10 +206,7 @@ private struct KeyParams: Decodable {
 
 private struct TextParams: Decodable {
     let text: String
-
-    private enum CodingKeys: String, CodingKey {
-        case text
-    }
+    let paste: Bool?
 }
 
 private struct ButtonParams: Decodable {

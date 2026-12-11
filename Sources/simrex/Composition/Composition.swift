@@ -38,21 +38,21 @@ enum Composition {
     }
 
     static func client(_ kind: ClientKind, environment: [String: String] = ProcessInfo.processInfo.environment,
-                       directory: String = FileManager.default.currentDirectoryPath) async throws -> Client {
+                       directory: String = FileManager.default.currentDirectoryPath, subscribe: [String] = []) async throws -> Client {
         let ground = try await Ground.resolve(environment)
         let launcher = HostLauncher(home: ground.home, toolchain: ground.toolchain)
         let fleet = ground.fleet(hosts: launcher)
         let resolve = SimResolver(fleet: fleet)
         let panes = PaneTools(home: ground.home, toolchain: ground.toolchain, runner: ground.runner, resolve: { try await resolve($0) })
-        let hello = ClientHello(name: ClientName.resolve(kind, environment: environment), kind: kind, subscribe: kind == .pane ? ["*"] : [])
+        let hello = ClientHello(name: ClientName.resolve(kind, environment: environment), kind: kind, subscribe: kind == .pane ? ["*"] : subscribe)
         let dispatcher = ToolDispatcher(home: ground.home, client: hello, fleet: fleet.handlers(), local: panes.handlers(), resolve: { try await resolve($0) },
                                         launcher: launcher, idleRelease: kind == .mcp ? ToolDispatcher.agentIdleRelease : nil)
         return Client(home: ground.home, toolchain: ground.toolchain, runner: ground.runner, fleet: fleet, hosts: launcher, resolve: resolve,
                       dispatcher: dispatcher, tools: CallerContext(dispatcher: dispatcher, directory: directory))
     }
 
-    static func withClient<Value>(_ kind: ClientKind = .cli, _ body: (Client) async throws -> Value) async throws -> Value {
-        let client = try await client(kind)
+    static func withClient<Value>(_ kind: ClientKind = .cli, subscribe: [String] = [], _ body: (Client) async throws -> Value) async throws -> Value {
+        let client = try await client(kind, subscribe: subscribe)
         do {
             let value = try await body(client)
             await client.dispatcher.close()

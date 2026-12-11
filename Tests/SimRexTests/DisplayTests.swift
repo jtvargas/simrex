@@ -259,6 +259,12 @@ private func near(_ a: UnitPoint, _ b: UnitPoint) -> Bool { near(a.x, b.x) && ne
         #expect(pane.host(among: [window(1, "Build - other")], current: 1)?.id == 1)
     }
 
+    @Test func aRexPopoverCannotKeepAHiddenSessionVisible() {
+        let windows = [window(1, nil), window(2, "Build - other")]
+        #expect(pane.host(among: windows, current: 1) == nil)
+        #expect(pane.host(among: windows + [window(3, "SimRex - projects")], current: 1)?.id == 3)
+    }
+
     @Test func aHostThatMayShowThisTabIsKeptAndAClosedOneIsReplaced() {
         #expect(pane.host(among: [window(2, nil), window(1, nil)], current: 1)?.id == 1)
         #expect(pane.host(among: [window(3, nil)], current: 1)?.id == 3)

@@ -34,7 +34,7 @@ struct TapTool: UITool {
         }
         let patience = Deadline.after(call.deadline.allowance(for: .milliseconds(params.timeoutMs ?? Self.defaultTimeout)))
         let hold = Duration.milliseconds(max(params.holdMs ?? 0, 0))
-        let outcome = try await driver.ladder.run(call.deadline) {
+        let outcome = try await driver.ladder.run(call.deadline, .mutation) {
             try await driver.tap(target, hold: hold, timeout: patience.remaining, by: call.client, on: $0, deadline: call.deadline)
         }
         var tapped: JSONValue = ["by": .string(outcome.by)]

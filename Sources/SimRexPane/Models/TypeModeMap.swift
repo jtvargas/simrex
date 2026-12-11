@@ -1,3 +1,61 @@
+struct PaneTyping {
+    private enum Mode {
+        case shortcuts
+        case automatic
+        case manual
+    }
+
+    private var mode = Mode.shortcuts
+    private var generation = 0
+    private(set) var tap: Int?
+    private var deferred: [TerminalEvent] = []
+    private var pastePending = false
+
+    var hasInput: Bool { !deferred.isEmpty }
+
+    mutating func deferWhileFocusing(_ event: TerminalEvent) -> Bool {
+        guard tap != nil else { return false }
+        switch event {
+        case .key(let key) where key != TypeModeMap.leaveKey && key != .control("c"):
+            break
+        case .paste where !pastePending:
+            pastePending = true
+        default: return false
+        }
+        guard deferred.count < 64 else { return false }
+        deferred.append(event)
+        return true
+    }
+
+    var active: Bool { mode != .shortcuts }
+
+    mutating func setManual(_ enabled: Bool) {
+        cancelTap()
+        mode = enabled ? .manual : .shortcuts
+    }
+
+    mutating func beginTap() {
+        guard mode != .manual else { return }
+        cancelTap()
+        generation += 1
+        tap = generation
+    }
+
+    mutating func cancelTap() {
+        tap = nil
+        deferred = []
+        pastePending = false
+    }
+
+    @discardableResult
+    mutating func confirm(_ focused: Bool?, after turn: Int) -> [TerminalEvent] {
+        guard tap == turn else { return [] }
+        defer { cancelTap() }
+        mode = focused == true ? .automatic : .shortcuts
+        return deferred
+    }
+}
+
 enum SimKeystroke: Equatable, Sendable {
     case text(String)
     case usage(UInt32)

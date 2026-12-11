@@ -25,7 +25,7 @@ struct ProfileEditor: Sendable {
         for label in named {
             if let holder = edited.except.first(where: { catalog.category($0)?.labels.contains(label) == true }) {
                 throw ToolFailure("conflict", "the saved profile keeps category '\(holder)' on, and it covers \(label)",
-                                  hint: "call services_disable with \"\(holder)\" instead, or repeat without persist")
+                                  hint: "call services_disable with \"category:\(holder)\" instead, or repeat without persist")
             }
         }
         edited.keep.removeAll { stopped.contains($0) || named.contains($0) }

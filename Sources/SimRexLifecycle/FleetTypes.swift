@@ -38,6 +38,7 @@ public struct UpResult: Sendable, Equatable {
     public var source: UpSource
     public var warning: String?
     public var adoptProfile: ProfileSpec?
+    public var acquired: Bool { source != .existing }
 
     public init(record: SimRecord, bootMilliseconds: Int, source: UpSource, warning: String? = nil, adoptProfile: ProfileSpec? = nil) {
         self.record = record
@@ -108,6 +109,7 @@ public struct GCReport: Sendable, Equatable {
         case deviceMissing = "device_missing"
         case interruptedDelete = "interrupted_delete"
         case abandonedSpare = "abandoned_spare"
+        case excessSpare = "excess_spare"
         case unrecorded
         case ghost
         case idle

@@ -56,7 +56,7 @@ enum ListFormat {
         guard !sims.isEmpty else { return ["no simulators", Next.line("simrex up <name>")].joined(separator: "\n") }
         let rows = sims.map { sim in
             [sim["name"].stringValue ?? "", "\(Mark.state(sim["state"].stringValue)) \(sim["state"].stringValue ?? "")", sim["device"].stringValue ?? "",
-             sim["os"].stringValue ?? "", sim["policy"].stringValue ?? "", Units.bytes(sim["size_bytes"].doubleValue ?? 0),
+             sim["os"].stringValue ?? "", sim["policy"].stringValue ?? "", sim["size_bytes"].doubleValue.map { Units.bytes($0) } ?? "—",
              used(sim["last_used"].stringValue, now: now), sim["sim"].stringValue ?? ""]
         }
         let first = sims.first { $0["phase"].stringValue != SimPhase.spare.rawValue }?["name"].stringValue

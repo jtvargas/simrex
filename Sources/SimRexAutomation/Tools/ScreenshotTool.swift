@@ -25,7 +25,7 @@ struct ScreenshotTool: UITool {
         }
         let query = ScreenshotQuery(maxWidth: width, format: params.format ?? .jpeg)
         let deadline = call.deadline
-        let (shot, screen) = try await driver.ladder.run(deadline) { backend in
+        let (shot, screen) = try await driver.ladder.run(deadline, .read) { backend in
             (try await backend.screenshot(query, deadline: deadline), try? await driver.geometry(on: backend, deadline: deadline))
         }
         let scale = screen.map { (Double(shot.width) / $0.width * 100).rounded() / 100 } ?? shot.scale

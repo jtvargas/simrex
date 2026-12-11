@@ -1,48 +1,129 @@
 import Foundation
 import SimRexCore
+import Synchronization
 
-actor LineWriter {
-    private let handle: FileHandle
-    private let descriptor: Int32
-    private var isOpen = true
+final class LineWriter: Sendable {
+    private static let maximumBacklog = 32 << 20
+    private static let stallLimit = Duration.seconds(5)
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        return encoder
+    }()
 
-    init(_ handle: FileHandle) {
-        self.handle = handle
-        self.descriptor = handle.fileDescriptor
-        _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+    private struct State {
+        var pending = Data()
+        var outstanding = 0
+        var writing = false
+        var closed = false
     }
 
-    nonisolated var readerIsGone: Bool {
+    private let handle: FileHandle
+    private let descriptor: Int32
+    private let queue = DispatchQueue(label: "simrex.mcp.output")
+    private let state = Mutex(State())
+    private let onFailure: @Sendable () -> Void
+
+    init(_ handle: FileHandle, onFailure: @escaping @Sendable () -> Void) {
+        self.handle = handle
+        descriptor = handle.fileDescriptor
+        self.onFailure = onFailure
+    }
+
+    func start() -> Int32? {
+        let flags = fcntl(descriptor, F_GETFL)
+        _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            fail(errno)
+            return nil
+        }
+        return flags
+    }
+
+    var readerIsGone: Bool {
         var probe = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
         return poll(&probe, 1, 0) > 0 && probe.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0
     }
 
     func send(_ message: JSONValue) {
-        guard isOpen else { return }
-        var line = Array(message.serialized.utf8)
+        guard var line = try? Self.encoder.encode(message) else { return fail(EINVAL) }
         line.append(0x0A)
-        guard let failure = Self.writeAll(line, to: descriptor) else { return }
-        isOpen = false
-        Diagnostics.report("output closed (\(String(cString: strerror(failure)))); further replies are dropped")
+        let overflow = state.withLock { state in
+            guard !state.closed else { return false }
+            guard line.count <= Self.maximumBacklog - state.outstanding else { return true }
+            if state.pending.isEmpty { state.pending = line } else { state.pending.append(line) }
+            state.outstanding += line.count
+            if !state.writing {
+                state.writing = true
+                queue.async { self.pump() }
+            }
+            return false
+        }
+        if overflow { fail(ENOBUFS) }
     }
 
-    private static func writeAll(_ bytes: [UInt8], to descriptor: Int32) -> Int32? {
-        bytes.withUnsafeBytes { buffer in
+    func finish(restoring flags: Int32) async {
+        await withCheckedContinuation { done in
+            queue.async {
+                self.close()
+                _ = fcntl(self.descriptor, F_SETFL, flags)
+                done.resume()
+            }
+        }
+    }
+
+    @discardableResult
+    func close() -> Bool {
+        state.withLock { state in
+            guard !state.closed else { return false }
+            state.closed = true
+            state.pending = Data()
+            return true
+        }
+    }
+
+    private func fail(_ code: Int32) {
+        guard close() else { return }
+        onFailure()
+        Diagnostics.report("output closed (\(String(cString: strerror(code)))); pending replies discarded")
+    }
+
+    private func pump() {
+        while let data = state.withLock({ state -> Data? in
+            guard !state.pending.isEmpty else {
+                state.writing = false
+                return nil
+            }
+            defer { state.pending = Data() }
+            return state.pending
+        }) {
+            if let code = writeAll(data) {
+                fail(code)
+                return
+            }
+            state.withLock { $0.outstanding -= data.count }
+        }
+    }
+
+    private func writeAll(_ data: Data) -> Int32? {
+        data.withUnsafeBytes { bytes in
             var offset = 0
-            while offset < buffer.count {
-                let written = write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
-                if written > 0 {
-                    offset += written
+            var lastWrite = ContinuousClock.now
+            while offset < bytes.count {
+                if state.withLock({ $0.closed }) { return ECANCELED }
+                let count = write(descriptor, bytes.baseAddress! + offset, bytes.count - offset)
+                if count > 0 {
+                    lastWrite = .now
+                    offset += count
                     continue
                 }
-                let code = written == 0 ? EIO : errno
-                switch code {
-                case EINTR: continue
-                case EAGAIN:
-                    var waiting = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-                    _ = poll(&waiting, 1, 1000)
-                default: return code
-                }
+                let code = count == 0 ? EIO : errno
+                if code == EINTR { continue }
+                guard code == EAGAIN || code == EWOULDBLOCK else { return code }
+                if lastWrite.duration(to: .now) >= Self.stallLimit { return ETIMEDOUT }
+                var waiting = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+                if poll(&waiting, 1, 100) < 0, errno != EINTR { return errno }
+                if waiting.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { return EPIPE }
             }
             return nil
         }

@@ -4,13 +4,13 @@ import SimRexCore
 
 @MainActor
 final class TouchMark {
-    static let fingertipRadius = 0.045
-    static let impactHold = 0.06
-    static let fade = 0.45
-    static let longestHold = 8.0
-    private static let ringGrowth: CGFloat = 2.6
-    private static let dotShare: CGFloat = 0.62
-    private static let accent = CGColor(srgbRed: 1, green: 0.4, blue: 0.08, alpha: 1)
+    nonisolated static let fingertipRadius = 0.045
+    nonisolated static let impactHold = 0.06
+    nonisolated static let fade = 0.45
+    nonisolated static let longestHold = 8.0
+    nonisolated static let ringGrowth: CGFloat = 2.6
+    nonisolated static let dotShare: CGFloat = 0.62
+    nonisolated static let accent = CGColor(srgbRed: 1, green: 0.4, blue: 0.08, alpha: 1)
 
     let layer = CALayer()
     private(set) var point: UnitPoint

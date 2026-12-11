@@ -33,13 +33,13 @@ Work through these in order. Copy the list into your plan for any task longer th
 - [ ] 7. Finish: sim_down, report
 ```
 
-**1. Simulator.** Call `sim_list` first and reuse a simulator the user named or one that already serves this project. Otherwise `sim_up {"name": "<task-or-project>"}`. Keep two values from the result: `sim` (the handle every other tool takes) and `log_cursor`. `sim_up` takes a few seconds from the spare and up to 25 s cold; if `starting` lists engines, the first tool that needs one waits for it.
+**1. Simulator.** Use `sim_list` to locate a simulator the user explicitly named. Otherwise request an isolated one with `sim_up {}`. Save `sim` (the UDID), `generation`, `acquired` and `log_cursor`. Do not reuse a simulator just because its project matches. If `starting` lists engines, the first tool that needs one waits for it.
 
 **2. Show it.** Call `pane_open {"sim": …}` once so the user can watch. If it fails because you are not running inside Rex (`not_in_rex`), carry on without a pane; do not run `simrex attach` yourself.
 
-**3. App.** `app_build_run {"sim": …, "scheme": "<Scheme>", "directory": "<project folder>"}` builds, installs and launches; allow minutes. A failed build returns the compiler's errors with file and line: fix the code and call it again. For an existing `.app` use `app_install` then `app_launch`. For an app that is already there, including Apple's (Settings is `com.apple.Preferences`), find the bundle id with `app_list {"sim": …, "include_system": true}` and `app_launch` it. `app_launch` returns once the app is in front. If its `settled` is `timeout`, the app was not in front within 10 s: `ui_wait` for one of its elements before acting.
+**3. App.** Use `app_build_run {"sim": …, "scheme": "<Scheme>", "directory": "<project folder>"}`. For an existing `.app` use `app_install` then `app_launch`. For installed apps use `app_list {"sim": …, "include_system": true}` then `app_launch`. Only `readiness: ready` confirms foreground; `settled` measures visual stillness. Check `logs_crashes` on `exited` or wait for the expected UI on `launching` or `unverified`.
 
-**4. Services.** A slim simulator has Apple's background services off. Before testing push, purchases, universal links, iCloud, HealthKit, Siri, Spotlight and the like, call `services_require {"sim": …, "features": ["push", "storekit"]}` and check every entry has `ok: true`. That proves the service is running; the recipes show how to prove a feature end to end (for push, a banner arriving).
+**4. Services.** Call `services_require {"sim": …, "features": ["push", "storekit"]}` for features you need and check every entry has `ok: true`. This checks service readiness, not running PIDs or end-to-end delivery. Verify the feature separately.
 
 **5. Observe, act, verify.**
 - Observe: `ui_describe`. It lists what is on screen with `type`, `id`, `label`, `value` and `frame` in points. An empty list, `app: null` or a `note` means the app is not in front yet: `ui_wait` for an element you expect, then read again. Web content (Safari, web views) is only listed with `{"deep": true, "filter": "all"}`.
@@ -48,9 +48,11 @@ Work through these in order. Copy the list into your plan for any task longer th
 
 **6. Evidence.** `logs_query {"sim": …, "cursor": <log_cursor>}` returns the launched app's lines since the cursor, oldest first; pass each `next_cursor` to the next call. For the newest lines instead, omit the cursor and pass a `limit`. `logs_crashes` lists crash reports. Take a `ui_screenshot` only for what the tree cannot say (layout, colour, images).
 
-**7. Finish.** `sim_down {"sim": …}` deletes an ephemeral simulator and returns `leftovers`; its pane needs no separate closing. An empty `leftovers` and a `sim_list` without the simulator are the confirmation that nothing remains. Leave it running only if the user asked to keep looking at it, and say so.
+**7. Finish.** Only if `acquired` was true and the user did not ask to keep it, call `sim_down {"sim": "<UDID>", "generation": "<generation>"}`. Check `leftovers` and `sim_list`. On `conflict`, stop: another client has acquired it. Never bypass this check by retrying without the generation.
 
 ## Rules
+
+- **Do not replay uncertain actions.** On `outcome_unknown` read back the screen or app state before deciding what to do. On `human_control`, yield to the user and inspect again when they finish.
 
 - **Select by `id`, then exact `label`, then `value`; points are the last resort.** Matching is a case-sensitive substring, and a row often carries its value inside the label (`"Model Name, iPhone 18 Pro"`). On `ambiguous`, the error lists the candidates: pick one by its `id` or full label.
 - **Never sleep.** `ui_wait` with a selector waits for an element; with no selector it waits until the screen is quiet.

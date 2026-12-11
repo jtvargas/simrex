@@ -92,6 +92,7 @@ struct AccessibilityDocument: Decodable, Sendable {
         let value: LooseText?
         let frame: ElementFrame?
         let enabled: Bool?
+        let focused: Bool?
         let pid: Int?
         let traits: [String]?
         let children: [Node]?
@@ -99,7 +100,13 @@ struct AccessibilityDocument: Decodable, Sendable {
         var isApplication: Bool { type == "Application" }
 
         var isEditable: Bool {
-            ["TextField", "SecureTextField", "TextView", "SearchField"].contains(type ?? "") || traits?.contains("SearchField") == true
+            Self.textTypes.contains(type ?? "") || !Self.textTraits.isDisjoint(with: traits ?? [])
+        }
+
+        var editingText: Bool? {
+            guard isEditable, enabled != false, Self.nonEditableTraits.isDisjoint(with: traits ?? []) else { return false }
+            if focused == true || traits?.contains("IsEditing") == true { return true }
+            return focused
         }
 
         var isControl: Bool {
@@ -114,6 +121,9 @@ struct AccessibilityDocument: Decodable, Sendable {
             }
         }
 
+        private static let textTypes: Set<String> = ["TextField", "SecureTextField", "TextView", "TextArea", "SearchField"]
+        private static let textTraits: Set<String> = ["TextEntry", "SearchField", "SecureTextField", "TextArea"]
+        private static let nonEditableTraits: Set<String> = ["NotEnabled", "ReadOnly", "Inactive"]
         private static let controlTraits: Set<String> = ["Button", "Link", "Toggle", "Adjustable", "SearchField", "KeyboardKey", "TabBar"]
         private static let controlTypes: Set<String> = ["TextField", "SecureTextField", "TextView", "Switch", "Slider", "CheckBox"]
     }
@@ -176,7 +186,9 @@ struct AccessibilityDocument: Decodable, Sendable {
         return found
     }
 
-    func snapshot(limit: Int, leading overlay: LocatedElement? = nil) -> JSONValue {
+    func snapshot(limit: Int, leading overlay: LocatedElement? = nil, filtered: Bool = false) -> JSONValue {
+        let application = self.application
+        var textFocused: Bool? = application != nil && truncated != true && !filtered ? false : nil
         var listed: [JSONValue] = []
         var cut = false
         var size = 0
@@ -189,13 +201,20 @@ struct AccessibilityDocument: Decodable, Sendable {
         var pending = Array(elements.reversed())
         while let node = pending.popLast() {
             if !node.isApplication {
-                let described = Self.describe(node)
-                size += described.size
-                guard listed.count < limit, size <= Self.byteBudget || listed.isEmpty else {
-                    cut = true
-                    break
+                if textFocused != true {
+                    let editing = node.editingText
+                    if editing != false { textFocused = editing }
                 }
-                listed.append(described.element)
+                if !cut {
+                    let described = Self.describe(node)
+                    size += described.size
+                    if listed.count < limit, size <= Self.byteBudget || listed.isEmpty {
+                        listed.append(described.element)
+                    } else {
+                        cut = true
+                    }
+                }
+                if cut && textFocused == true { break }
             }
             if let children = node.children { pending.append(contentsOf: children.reversed()) }
         }
@@ -206,6 +225,7 @@ struct AccessibilityDocument: Decodable, Sendable {
         if let application {
             snapshot["app"] = ["label": JSONValue(application.label), "pid": application.pid.map { JSONValue($0) } ?? .null]
         }
+        if let textFocused { snapshot["text_focused"] = .bool(textFocused) }
         return snapshot
     }
 

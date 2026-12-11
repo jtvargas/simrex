@@ -24,8 +24,7 @@ public struct ServiceSeeder: ServiceProvisioning {
     public func adding(requires features: [String], to profile: ProfileSpec) throws -> ProfileSpec {
         let catalog = try ServiceCatalog.load()
         let (required, categories) = try ServiceSelector(catalog: catalog).features(ids: features)
-        let labels = required.filter { !categories.contains($0.id) }.flatMap(\.labels)
-        return ProfileEditor(catalog: catalog).enabling(profile, categories: categories, labels: labels)
+        return ProfileEditor(catalog: catalog).enabling(profile, categories: categories, labels: required.flatMap(\.labels))
     }
 
     public func seed(udid: String, runtime: String, profile: ProfileSpec, deadline: Deadline) async throws {

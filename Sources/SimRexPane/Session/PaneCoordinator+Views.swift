@@ -17,7 +17,7 @@ extension PaneCoordinator {
         case .down: board.move(by: 1)
         case .pageUp, .home: board.move(by: -board.rows.count)
         case .pageDown, .end: board.move(by: board.rows.count)
-        case .enter: if board.toggleExpansion() { loadDaemons() }
+        case .enter: if board.toggleExpansion() { loadServices() }
         case .character(" "): apply(board.toggleSelected())
         case .character("s"): apply(board.persistSelected())
         case .character("S"): apply(board.enableEverything())
@@ -51,42 +51,66 @@ extension PaneCoordinator {
         }
     }
 
-    func loadServices() {
-        guard let sim else { return }
-        Task { @MainActor in
-            do {
-                self.board.show(categories: try await sim.call(Self.statusTool))
-                if self.board.needsDaemons { self.board.show(daemons: try await sim.call(Self.statusTool, Self.daemonDetail)) }
-            } catch {
-                self.board.report(ToolFailure(error))
-            }
-            self.showBoard()
+    func refreshView() {
+        logsTask?.cancel()
+        logsTask = nil
+        servicesTask?.cancel()
+        servicesTask = nil
+        servicesPending = false
+        guard isVisible, phase == .live else { return }
+        switch mode {
+        case .logs: followLogs()
+        case .services: loadServices()
+        default: break
         }
     }
 
-    func loadDaemons() {
-        guard let sim else { return }
-        Task { @MainActor in
+    func loadServices() {
+        guard isVisible, phase == .live, mode == .services, board.inFlight == nil, let sim else { return }
+        if servicesTask != nil {
+            servicesPending = true
+            return
+        }
+        servicesTask = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            self.servicesPending = false
             do {
-                self.board.show(daemons: try await sim.call(Self.statusTool, Self.daemonDetail))
+                let categories = try await sim.call(Self.statusTool)
+                guard !Task.isCancelled else { return }
+                let daemons: JSONValue? = self.board.needsDaemons ? try await sim.call(Self.statusTool, Self.daemonDetail) : nil
+                guard !Task.isCancelled else { return }
+                self.board.show(categories: categories)
+                self.summary?.apply(services: categories)
+                if let daemons { self.board.show(daemons: daemons) }
             } catch {
+                guard !Task.isCancelled else { return }
                 self.board.report(ToolFailure(error))
             }
+            self.servicesTask = nil
             self.showBoard()
+            if self.servicesPending {
+                self.servicesPending = false
+                self.loadServices()
+            }
         }
     }
 
     func followLogs() {
         logsTask?.cancel()
-        guard let sim else { return }
+        guard isVisible, phase == .live, mode == .logs, let sim else { return }
         logsTask = Task { @MainActor in
-            while !Task.isCancelled, self.mode == .logs, self.phase == .live {
+            while !Task.isCancelled, self.isVisible, self.mode == .logs, self.phase == .live {
                 let generation = self.tail.generation
                 do {
                     let page = try await sim.call("logs_query", self.tail.query)
                     guard !Task.isCancelled else { return }
+                    let previousStream = self.tail.streamAlive
+                    let previousDropped = self.tail.dropped
                     let more = self.tail.append(page, generation: generation)
-                    self.draw()
+                    if page["lines"].arrayValue?.isEmpty == false || page["reset"].boolValue == true ||
+                        previousStream != self.tail.streamAlive || previousDropped != self.tail.dropped {
+                        self.draw()
+                    }
                     if more { continue }
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -99,6 +123,9 @@ extension PaneCoordinator {
 
     private func apply(_ toggle: ServicesBoard.Toggle?) {
         guard let toggle, let sim else { return }
+        servicesTask?.cancel()
+        servicesTask = nil
+        servicesPending = false
         Task { @MainActor in
             var next: ServicesBoard.Toggle? = toggle
             while let current = next {
@@ -107,7 +134,7 @@ extension PaneCoordinator {
                 do {
                     let result = try await sim.call(request.tool, request.arguments)
                     let categories = try await sim.call(Self.statusTool)
-                    let daemons = self.board.needsDaemons ? try await sim.call(Self.statusTool, Self.daemonDetail) : nil
+                    let daemons: JSONValue? = self.board.needsDaemons ? try await sim.call(Self.statusTool, Self.daemonDetail) : nil
                     next = self.board.finish(categories: categories, daemons: daemons, result: result)
                     self.summary?.apply(services: categories)
                     self.flashOnce()
@@ -117,11 +144,13 @@ extension PaneCoordinator {
                 self.showBoard()
             }
             self.rex?.report(.idle, "\(self.name) ready")
+            self.refreshStatus()
         }
     }
 
     private func runDoctor() {
         guard let sim else { return }
+        post(.info("Checking which features are available…"))
         Task { @MainActor in
             do {
                 self.board.show(doctor: try await sim.call("services_doctor"))

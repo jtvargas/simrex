@@ -54,12 +54,27 @@ struct DoctorInquiry {
         let companion = client.toolchain.idbCompanion
         let rex = client.toolchain.rex
         var checks = DoctorChecks.fleet(report)
+        let developer = URL(fileURLWithPath: client.toolchain.developerDir)
+        let contents = developer.deletingLastPathComponent()
+        let version = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist"))?["CFBundleShortVersionString"] as? String
+        report["xcode"]["version"] = JSONValue(version)
+        if version?.split(separator: ".").first != "27" {
+            checks.append(DoctorCheck(level: .warn, name: "compatibility", detail: "Xcode \(version ?? "unknown") is outside the tested Xcode 27 series",
+                                      fix: "select Xcode 27 with DEVELOPER_DIR or verify the private display APIs with simrex doctor --sim <name>"))
+        }
+        let frameworks = [contents.appendingPathComponent("SharedFrameworks"), developer.appendingPathComponent("Library/PrivateFrameworks")]
+        if !frameworks.contains(where: { FileManager.default.fileExists(atPath: $0.appendingPathComponent("SimulatorKit.framework/SimulatorKit").path) }) {
+            checks.append(DoctorCheck(level: .warn, name: "SimulatorKit", detail: "no SimulatorKit in the selected Xcode; live display may be unavailable",
+                                      fix: "select a full Xcode installation; run headless with simrex run --headless"))
+        }
         checks += DoctorChecks.volume(home: client.home.root.path, supportsClones: supportsClones(client.home.root))
         checks += DoctorChecks.companion(path: companion, resolvedPath: companion.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
                                          versionOutput: await companionVersion(companion))
         checks += DoctorChecks.rex(path: rex, version: RexVersion.find(path: rex, environment: environment), installed: installer.isInstalled,
                                    config: installer.configFile.path)
-        if RexVersion.isInside(environment) { checks += DoctorChecks.windowTitles(granted: CGPreflightScreenCaptureAccess()) }
+        if RexVersion.isInside(environment), environment["SIMREX_RENDERER"] == "native" {
+            checks += DoctorChecks.windowTitles(granted: CGPreflightScreenCaptureAccess())
+        }
         checks += await hosts()
         report["rex"] = ["installed": .bool(installer.isInstalled), "config": .string(installer.configFile.path), "lua": .string(installer.luaFile.path)]
         var name: String?
@@ -73,6 +88,7 @@ struct DoctorInquiry {
             name = record.name
         }
         report["checks"] = .array(checks.map { $0.inCommands(sim: name).json })
+        report["ok"] = .bool(!DoctorFormat.failed(report))
         return report
     }
 

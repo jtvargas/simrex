@@ -1,3 +1,4 @@
+import Foundation
 import SimRexCore
 
 struct CallerContext: ToolDispatching {
@@ -16,8 +17,8 @@ struct CallerContext: ToolDispatching {
         switch name {
         case "app_build_run" where buildLocations.allSatisfy({ arguments[$0].isNull }):
             completed["directory"] = .string(directory)
-        case "sim_up" where arguments["project"].isNull:
-            completed["project"] = .string(directory)
+        case "sim_up" where arguments["project"].isNull && arguments["name"].stringValue?.isEmpty == false:
+            completed["project"] = .string(URL(fileURLWithPath: directory).resolvingSymlinksInPath().path)
         default:
             break
         }

@@ -11,10 +11,22 @@ enum AppFormat {
     }
 
     static func launched(_ result: JSONValue, sim: String) -> String {
+        launchSummary(result, sim: sim).joined(separator: "\n")
+    }
+
+    private static func launchSummary(_ result: JSONValue, sim: String) -> [String] {
         let bundle = result["bundle_id"].stringValue ?? "the app"
-        let head = result["already"].boolValue == true ? "\(bundle) was already running" : "launched \(bundle)"
-        return ["\(head) · pid \(result["pid"].intValue ?? 0)", result["note"].stringValue, Next.line("simrex logs \(sim) --follow")]
-            .compactMap { $0 }.joined(separator: "\n")
+        let readiness = result["readiness"].stringValue ?? "unverified"
+        let settled = result["settled"].stringValue ?? "unknown"
+        let head = result["already"].boolValue == true ? "\(bundle) was already running" : readiness == "ready" ? "launched \(bundle)" : bundle
+        var lines = ["\(head) · pid \(result["pid"].intValue ?? 0) · \(readiness) · screen: \(settled)"]
+        if let note = result["note"].stringValue { lines.append(note) }
+        if let hint = result["hint"].stringValue {
+            lines.append(CommandHints.line(hint, sim: sim))
+        } else if readiness == "ready" {
+            lines.append(Next.line("simrex logs \(sim) --follow"))
+        }
+        return lines
     }
 
     static func terminated(_ result: JSONValue, bundle: String) -> String {
@@ -37,13 +49,14 @@ enum AppFormat {
         return lines.joined(separator: "\n")
     }
 
-    static func built(_ result: JSONValue, sim: String) -> String {
-        var lines = ["built in \(Units.span(milliseconds: result["build_ms"].doubleValue ?? 0)) · launched \(result["bundle_id"].stringValue ?? "the app") · pid \(result["pid"].intValue ?? 0)"]
-        if let path = result["app_path"].stringValue { lines.append("  \(path)") }
+    static func built(_ result: JSONValue, sim: String, showPath: Bool = true) -> String {
+        var lines = ["built in \(Units.span(milliseconds: result["build_ms"].doubleValue ?? 0))"]
+        if showPath, let path = result["app_path"].stringValue { lines.append("  \(path)") }
         if let features = result["suggested_features"].arrayValue?.compactMap(\.stringValue), !features.isEmpty {
             lines.append("its entitlements suggest: simrex services \(sim) require \(features.joined(separator: " "))")
         }
-        return (lines + [Next.line("simrex logs \(sim) --follow")]).joined(separator: "\n")
+        lines.append(contentsOf: launchSummary(result, sim: sim))
+        return lines.joined(separator: "\n")
     }
 
     static func opened(_ url: String) -> String {

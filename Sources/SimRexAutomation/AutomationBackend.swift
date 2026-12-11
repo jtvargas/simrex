@@ -29,6 +29,8 @@ enum ElementTarget: Sendable, Equatable {
 }
 
 struct TreeQuery: Sendable {
+    static let keys = ["AXLabel", "AXUniqueId", "AXValue", "type", "frame", "pid", "enabled", "traits", "focused"]
+
     var interactableOnly = true
     var match: String?
     var matchKey = MatchKey.label

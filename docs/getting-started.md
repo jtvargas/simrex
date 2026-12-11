@@ -21,7 +21,9 @@ scripts/install.sh
 
 The script builds a release binary and copies it to `~/.local/bin/simrex` (`PREFIX=/usr/local scripts/install.sh` installs elsewhere). The first build compiles the gRPC stack and takes a few minutes; later builds take seconds. Put `~/.local/bin` on your `PATH` if it is not there.
 
-Everything SimRex writes afterwards lives in `~/.simrex`. Set `SIMREX_HOME` to move it.
+The installer signs locally and verifies the binary before replacing a previous installation. Set `SIMREX_SIGN_IDENTITY` to a signing identity to request a timestamped hardened-runtime signature. This does not notarize or publish the binary.
+
+Set `SIMREX_HOME` to move the default `~/.simrex` data directory.
 
 ## 2. Check the Mac
 
@@ -32,6 +34,10 @@ simrex doctor
 One line per requirement. A line that starts with `warn` or `fail` ends with the command that fixes it.
 
 ## 3. Start a simulator
+
+In an Xcode project, `simrex run` starts a simulator for the project and launches the app. Pick a scheme once or specify `--scheme MyApp`. Use `--project MyApp.xcodeproj` or `--workspace MyApp.xcworkspace` to select a container. `--device "iPhone 18 Pro"` selects a model, `--fresh` requests a separate simulator, and `--headless` skips opening a neighboring Rex pane. Use `simrex inspect`, `simrex tap Login`, `simrex logs` and `simrex screenshot` from the same project.
+
+To work without a project, give the simulator a name:
 
 ```sh
 simrex up demo

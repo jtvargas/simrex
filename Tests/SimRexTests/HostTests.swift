@@ -57,6 +57,104 @@ import SimRexCore
         try await host.stop()
     }
 
+    @Test func saturatedHostAdmitsCancellationAndReclaimsQueuedWorkInOrder() async throws {
+        let sandbox = try HostSandbox()
+        defer { sandbox.remove() }
+        var options = RunningHost.quiet
+        options.requestsPerClient = 2
+        options.requestsTotal = 3
+        let journal = Journal()
+        let notes = Journal()
+        let release = Gate()
+        defer { release.open() }
+        let host = try await RunningHost.start(in: sandbox, options: options) { hub in
+            hub.observe { event in
+                if event.name == EventName.note, let text = event.data["text"].stringValue { notes.note(text) }
+            }
+            return [FakeEngine(name: "apps", table: [
+                "app_launch": { _ in
+                    journal.note("running")
+                    await release.passage()
+                    return .emptyObject
+                },
+                "app_install": { call in
+                    journal.note(call.reason ?? "missing")
+                    return .emptyObject
+                },
+                "app_list": { _ in ["apps": []] },
+            ])]
+        }
+        let first = try await host.connect("first")
+        let second = try await host.connect("second")
+        let running = Task { try await first.request("app_launch", params: [:], reason: nil, timeout: nil) }
+        try await journal.waitFor("running")
+        let removed = Task { try await first.request("app_install", params: [:], reason: "discard", timeout: nil) }
+        try await notes.waitFor("discard")
+        let perClient = await #expect(throws: ToolFailure.self) {
+            try await first.request("app_list", params: [:], reason: nil, timeout: .seconds(2))
+        }
+        #expect(perClient?.code == "busy")
+        let surviving = Task { try await second.request("app_install", params: [:], reason: "survivor", timeout: nil) }
+        try await notes.waitFor("survivor")
+        let aggregate = await #expect(throws: ToolFailure.self) {
+            try await second.request("app_list", params: [:], reason: nil, timeout: .seconds(2))
+        }
+        #expect(aggregate?.code == "busy")
+        #expect(aggregate?.retryable == true)
+        removed.cancel()
+        await #expect(throws: CancellationError.self) { try await removed.value }
+        let status = try await first.request(HostMethod.status, params: [:], reason: nil, timeout: .seconds(2))
+        #expect(status["clients"] == 2)
+        let replacement = Task { try await first.request("app_install", params: [:], reason: "replacement", timeout: nil) }
+        try await notes.waitFor("replacement")
+        release.open()
+        _ = try await (running.value, surviving.value, replacement.value)
+        #expect(journal.lines == ["running", "survivor", "replacement"])
+        try await host.stop()
+    }
+
+    @Test func paneContactsPreemptAgentActionsButNotReadsOrOtherPanes() async throws {
+        let sandbox = try HostSandbox()
+        defer { sandbox.remove() }
+        let journal = Journal()
+        let host = try await RunningHost.start(in: sandbox) { _ in
+            [FakeEngine(name: "automation", table: [
+                HostMethod.inputTouch: { _ in .emptyObject },
+                HostMethod.inputPinch: { _ in .emptyObject },
+                "ui_describe": { _ in ["screen": "visible"] },
+                "ui_tap": { call in
+                    if call.arguments["id"] == "running" {
+                        journal.note("running")
+                        try await Task.sleep(for: .seconds(30))
+                    }
+                    journal.note("tap")
+                    return ["tapped": true]
+                },
+            ])]
+        }
+        let agent = try await host.connect("agent", kind: .mcp)
+        let one = try await host.connect("one", kind: .pane)
+        let two = try await host.connect("two", kind: .pane)
+        let running = Task { try await agent.request("ui_tap", params: ["id": "running"], reason: nil, timeout: .seconds(3)) }
+        try await journal.waitFor("running")
+        _ = try await one.request(HostMethod.inputTouch, params: ["phase": "down"], reason: nil, timeout: nil)
+        let interrupted = await #expect(throws: ToolFailure.self) { try await running.value }
+        #expect(interrupted?.code == "human_control")
+        _ = try await two.request(HostMethod.inputPinch, params: ["phase": "down"], reason: nil, timeout: nil)
+        _ = try await one.request(HostMethod.inputTouch, params: ["phase": "up"], reason: nil, timeout: nil)
+        let blocked = await #expect(throws: ToolFailure.self) {
+            try await agent.request("ui_tap", params: [:], reason: nil, timeout: .seconds(2))
+        }
+        #expect(blocked?.code == "human_control")
+        let read = try await agent.request("ui_describe", params: [:], reason: nil, timeout: .seconds(2))
+        #expect(read["screen"] == "visible")
+        _ = try await two.request(HostMethod.inputPinch, params: ["phase": "up"], reason: nil, timeout: nil)
+        let result = try await agent.request("ui_tap", params: [:], reason: nil, timeout: .seconds(2))
+        #expect(result == ["tapped": true])
+        #expect(journal.lines == ["running", "tap"])
+        try await host.stop()
+    }
+
     @Test func slowMutatingToolDoesNotDelayInput() async throws {
         let sandbox = try HostSandbox()
         defer { sandbox.remove() }
@@ -159,7 +257,7 @@ import SimRexCore
 
         #expect(retiredWhileConnected.isEmpty)
         #expect(waited >= .milliseconds(300))
-        #expect(host.lifecycle.retirements == [Retirement(udid: sandbox.record.udid, policy: .ephemeral)])
+        #expect(host.lifecycle.retirements == [Retirement(udid: sandbox.record.udid, policy: .ephemeral, generation: host.lifecycle.generation)])
         #expect(!FileManager.default.fileExists(atPath: host.socket.path))
     }
 
@@ -437,11 +535,13 @@ private struct FakeEngine: HostEngine {
 private struct Retirement: Equatable {
     let udid: String
     let policy: Policy
+    let generation: String?
 }
 
 private final class FakeLifecycle: HostLifecycle {
     private let record: SimRecord
     private let retired = Mutex<[Retirement]>([])
+    let generation = UUID().uuidString
 
     init(record: SimRecord) {
         self.record = record
@@ -449,13 +549,17 @@ private final class FakeLifecycle: HostLifecycle {
 
     var retirements: [Retirement] { retired.withLock { $0 } }
 
-    func currentRecord(udid: String) async -> SimRecord? { record }
+    func currentRecord(udid: String) async -> SimRecord? {
+        var current = record
+        current.generation = generation
+        return current
+    }
     func touch(udid: String) async {}
     func refillSpare(like record: SimRecord) async {}
     func isSimulatorBooted(udid: String) async -> Bool { true }
 
-    func retire(udid: String, policy: Policy, deadline: Deadline) async {
-        retired.withLock { $0.append(Retirement(udid: udid, policy: policy)) }
+    func retire(udid: String, policy: Policy, generation: String?, deadline: Deadline) async {
+        retired.withLock { $0.append(Retirement(udid: udid, policy: policy, generation: generation)) }
     }
 }
 

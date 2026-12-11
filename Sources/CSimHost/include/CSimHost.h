@@ -5,8 +5,14 @@
 
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+static inline int SHCreateSharedMemory(const char *name) {
+    return shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+}
 
 /// Where a finger lands on a simulator. The values are SimulatorKit's display targets.
 typedef NS_ENUM(uint32_t, SHTouchTarget) {

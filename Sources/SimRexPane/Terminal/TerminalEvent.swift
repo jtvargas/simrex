@@ -36,5 +36,6 @@ enum TerminalEvent: Equatable, Sendable {
     case paste(String)
     case pointer(PointerReport)
     case focus(Bool)
+    case kittySupported(Bool)
     case resize(TerminalSize)
 }

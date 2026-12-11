@@ -33,7 +33,7 @@ struct SwipeTool: UITool {
         }
         let duration = Duration.milliseconds(min(max(params.durationMs ?? Self.defaultDuration, 0), Self.longestDuration))
         let client = call.client, deadline = call.deadline
-        let outcome = try await driver.ladder.run(deadline) { backend -> Outcome in
+        let outcome = try await driver.ladder.run(deadline, .mutation) { backend -> Outcome in
             let mark = backend.quietMark()
             let landing = try await driver.swipe(from: start, to: end, duration: duration, by: client, on: backend, deadline: deadline)
             return Outcome(landing: landing, settled: await driver.settle(after: mark, on: backend))

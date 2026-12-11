@@ -10,7 +10,7 @@ actor HostLoop {
         let table: MethodTable
         let roster: EngineRoster
         let readiness: EngineReadiness
-        let lanes: ToolLanes
+        let ingress: HostIngress
         let reporter: StatusReporter
         let clientObservers: [any ClientObserving]
         let post: HostSignal.Post
@@ -49,7 +49,10 @@ actor HostLoop {
     private let started = ContinuousClock.now
     private var clients = ClientRegistry()
     private var requests = RequestBoard()
+    private var lanes = ToolLanes()
+    private var human = HumanControl()
     private var lease: LeaseBook
+    private(set) var retirementGeneration: String?
     private var revision = 0
     private var idleTimer: Task<Void, Never>?
     private var idleGeneration = 0
@@ -98,10 +101,12 @@ actor HostLoop {
 
     private func handle(_ signal: HostSignal) async -> StopReason? {
         switch signal {
-        case .accepted(let descriptor): clients.admit(descriptor, post: parts.post)
-        case .frame(let client, .hello(let hello)): welcome(client, hello)
-        case .frame(let client, .request(let request)): return receive(request, from: client)
+        case .accepted(let connection): clients.admit(connection, ingress: parts.ingress, post: parts.post)
+        case .frame(let client, .hello(let hello), _): welcome(client, hello)
+        case .frame(let client, .request(let request), let permit): return receive(request, from: client, admission: permit)
         case .frame: break
+        case .laneReady(let lane):
+            if let next = lanes.advance(lane), let entry = requests[next] { run(entry) }
         case .closed(let client): farewell(client)
         case .finished(let ticket, let outcome): complete(ticket, outcome)
         case .engineChanged: revision += 1
@@ -140,6 +145,7 @@ actor HostLoop {
     private func farewell(_ client: Int) {
         guard let session = clients.remove(client) else { return }
         parts.hub.unsubscribe(client: client)
+        human.disconnected(client)
         requests.abandon(client: client)
         guard let info = session.info else { return }
         for observer in parts.clientObservers {
@@ -152,7 +158,7 @@ actor HostLoop {
         if lease.count == 0 { refreshLedger() }
     }
 
-    private func receive(_ request: WireRequest, from client: Int) -> StopReason? {
+    private func receive(_ request: WireRequest, from client: Int, admission: HostIngress.Permit) -> StopReason? {
         guard let info = clients.info(client) else {
             respond(to: client, request: request.id, .failure(HostFailure.outOfTurn), revision: revision)
             clients.channel(client)?.close(reason: "the client sent a request before hello")
@@ -176,13 +182,13 @@ actor HostLoop {
             respond(to: client, request: request.id, Result { try cancel(request.params, by: client) }.mapError(ToolFailure.init), revision: revision)
         case HostMethod.settle:
             let readiness = parts.readiness
-            submit(request, by: info, on: .concurrent, after: nil) { call in
+            submit(request, by: info, admission: admission, on: .concurrent, after: nil) { call in
                 let params = try call.decode(SettleParams.self)
                 return ["starting": JSONValue(await readiness.settled(params.engines, within: .milliseconds(max(0, params.withinMilliseconds ?? 0))))]
             }
         case HostMethod.status:
             let reporter = parts.reporter
-            submit(request, by: info, on: .concurrent, after: nil) { _ in await reporter.report(onto: await self.statusBase()) }
+            submit(request, by: info, admission: admission, on: .concurrent, after: nil) { _ in await reporter.report(onto: await self.statusBase()) }
         default:
             guard let route = parts.table[request.method] else {
                 respond(to: client, request: request.id, .failure(HostFailure.unknownMethod(request.method, known: parts.table.names)), revision: revision)
@@ -191,7 +197,7 @@ actor HostLoop {
             let roster = parts.roster
             let lane = ToolLanes.lane(for: request.method)
             let everything = lane == .serial || ToolCatalog.usesScreen(request.method)
-            submit(request, by: info, on: lane, after: everything ? parts.readiness.all : parts.readiness.gate(for: route.engine)) { call in
+            submit(request, by: info, admission: admission, on: lane, after: everything ? parts.readiness.all : parts.readiness.gate(for: route.engine)) { call in
                 if let reason = roster.startFailure(of: route.engine) { throw HostFailure.engineDown(route.engine, reason: reason) }
                 return try await route.handler(call)
             }
@@ -222,25 +228,42 @@ actor HostLoop {
         ["cancelled": .bool(requests.cancel(client: client, request: try params.decoded(CancelParams.self).request))]
     }
 
-    private func submit(_ request: WireRequest, by info: ClientInfo, on lane: ToolLanes.Lane, after gate: Gate?, operation: @escaping ToolHandler) {
-        let allowed = parts.options.requestsPerClient
-        guard requests.inFlight(of: info.id) < allowed else {
-            respond(to: info.id, request: request.id, .failure(HostFailure.busy(request.method, inFlight: allowed)), revision: revision)
+    private func submit(_ request: WireRequest, by info: ClientInfo, admission: HostIngress.Permit, on lane: ToolLanes.Lane,
+                        after gate: Gate?, operation: @escaping ToolHandler) {
+        let paneInput = info.kind == .pane && lane == .input ? HumanControl.Input(request) : nil
+        let agentMutation = info.kind != .pane && (lane == .input || (lane == .serial && ToolCatalog.usesScreen(request.method)))
+        if agentMutation && (human.active || requests.hasPaneInput) {
+            respond(to: info.id, request: request.id, .failure(HostFailure.humanControl), revision: revision)
             return
         }
+        if paneInput != nil { requests.yieldToHuman() }
         let limit = max(.milliseconds(1), request.timeoutMs.map { .milliseconds($0) } ?? ToolCatalog.spec(request.method)?.timeout ?? parts.options.defaultTimeout)
         let call = ToolCall(name: request.method, arguments: request.params, reason: request.reason, client: info, deadline: .after(limit))
         let ticket = requests.ticket()
         let post = parts.post
-        let job = ToolJob(call: call, limit: limit, grace: parts.options.cancelGrace, operation: operation) { post(.finished(ticket, $0)) }
-        requests.track(RequestBoard.Entry(client: info.id, request: request.id, mutates: lane != .concurrent, revision: revision, job: job), as: ticket)
-        parts.lanes.dispatch(job, on: lane, after: gate)
+        let job = ToolJob(call: call, admission: admission, limit: limit, grace: parts.options.cancelGrace, operation: operation) { post(.finished(ticket, $0)) }
+        let entry = RequestBoard.Entry(client: info.id, request: request.id, lane: lane, gate: gate, paneInput: paneInput,
+                                       agentMutation: agentMutation, revision: revision, job: job)
+        requests.track(entry, as: ticket)
+        if lanes.canStart(ticket, on: lane) { run(entry) }
+    }
+
+    private func run(_ entry: RequestBoard.Entry) {
+        Task { [post = parts.post] in
+            await entry.job.run(after: entry.gate)
+            if entry.lane != .concurrent { post(.laneReady(entry.lane)) }
+        }
     }
 
     private func complete(_ ticket: Int, _ outcome: ToolJob.Outcome) {
         guard let entry = requests.close(ticket) else { return }
-        if entry.mutates { revision += 1 }
-        respond(to: entry.client, request: entry.request, outcome, revision: entry.mutates ? revision : entry.revision)
+        lanes.removePending(ticket, on: entry.lane)
+        if let input = entry.paneInput, case .success = outcome, clients.info(entry.client) != nil {
+            human.applied(input, by: entry.client)
+        }
+        let mutates = entry.lane != .concurrent
+        if mutates { revision += 1 }
+        respond(to: entry.client, request: entry.request, outcome, revision: mutates ? revision : entry.revision)
     }
 
     private func respond(to client: Int, request: Int, _ outcome: ToolJob.Outcome, revision: Int) {
@@ -288,12 +311,14 @@ actor HostLoop {
 
     private func retireIfIdle(_ generation: Int) async -> StopReason? {
         guard generation == idleGeneration, lease.idleDeadline != nil else { return nil }
-        if let record = await parts.lifecycle.currentRecord(udid: parts.record.udid) { lease.adopt(record) }
+        guard let record = await parts.lifecycle.currentRecord(udid: parts.record.udid) else { return .requested }
+        lease.adopt(record)
         guard let deadline = lease.idleDeadline else { return nil }
         guard deadline <= .now else {
             armIdleTimer()
             return nil
         }
+        retirementGeneration = record.generation
         return .idle
     }
 }

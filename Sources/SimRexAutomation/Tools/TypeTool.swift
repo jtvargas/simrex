@@ -42,11 +42,12 @@ struct TypeTool: UITool {
         let field = try field(params.into)
         let client = call.client, deadline = call.deadline, key = params.key
         let patience = Deadline.after(deadline.allowance(for: Self.fieldTimeout))
-        let outcome = try await driver.ladder.run(deadline) { backend -> Outcome in
-            let before = try await reach(field, typing: text, timeout: patience.remaining, by: client, on: backend, deadline: deadline)
+        let keyed = text.unicodeScalars.allSatisfy { KeyMap.stroke(for: $0) != nil }
+        let outcome = try await driver.ladder.run(deadline, .mutation) { backend -> Outcome in
+            let before = try await reach(field, readValue: !keyed, timeout: patience.remaining, by: client, on: backend, deadline: deadline)
             let mark = backend.quietMark()
             let began = ContinuousClock.now
-            let method = try await write(text, into: field, timeout: patience.remaining, by: client, on: backend, deadline: deadline)
+            let method = try await write(text, keyed: keyed, into: field, timeout: patience.remaining, by: client, on: backend, deadline: deadline)
             if method == .value { try await confirm(text, in: field, replacing: before, on: backend, deadline: deadline) }
             if let key { try await driver.key(key.usage, by: client, on: backend, deadline: deadline) }
             let settled = await driver.settle(after: mark, on: backend)
@@ -66,10 +67,10 @@ struct TypeTool: UITool {
         return result
     }
 
-    private func reach(_ field: ElementTarget?, typing text: String, timeout: Duration, by client: ClientInfo,
+    private func reach(_ field: ElementTarget?, readValue: Bool, timeout: Duration, by client: ClientInfo,
                        on backend: any AutomationBackend, deadline: Deadline) async throws -> LocatedElement? {
         guard let field else { return nil }
-        let before: LocatedElement? = if case .marker(let marker) = field, KeyMap.strokes(for: text) == nil {
+        let before: LocatedElement? = if case .marker(let marker) = field, readValue {
             try await driver.locate(marker, timeout: timeout, forText: true, on: backend, deadline: deadline).element
         } else {
             nil
@@ -78,26 +79,29 @@ struct TypeTool: UITool {
         return before
     }
 
-    private func write(_ text: String, into field: ElementTarget?, timeout: Duration, by client: ClientInfo,
+    private func write(_ text: String, keyed: Bool, into field: ElementTarget?, timeout: Duration, by client: ClientInfo,
                        on backend: any AutomationBackend, deadline: Deadline) async throws -> Method {
         guard !text.isEmpty else { return .keys }
-        if KeyMap.strokes(for: text) != nil {
+        if keyed {
             try await driver.type(text, by: client, on: backend, deadline: deadline)
             return .keys
         }
-        if try await driver.throughDisplay({ try await $0.type(text, by: client) }) { return .paste }
+        if let input = driver.input, try await UIDriver.throughDisplay({ try await input.type(text, by: client) }) { return .paste }
         guard let field else {
             throw ToolFailure("into_required", "the text has characters a US keyboard cannot type and the display engine, which pastes them, is not running",
                               hint: "pass into: {id, label or value} or {x, y} naming the field so its value is set directly; ui_describe lists the fields")
         }
-        try await driver.untilStill(patience: timeout, on: backend) { try await backend.setValue(text, on: field, deadline: deadline) }
+        try await driver.untilStill(patience: timeout, by: client, on: backend) { try await backend.setValue(text, on: field, deadline: deadline) }
         return .value
     }
 
     private func confirm(_ text: String, in field: ElementTarget?, replacing before: LocatedElement?,
                          on backend: any AutomationBackend, deadline: Deadline) async throws {
-        guard case .marker(let marker)? = field, let before, before.value != text,
-              let after = try? await driver.read(marker, on: backend, deadline: deadline), after.value == before.value else { return }
+        guard case .marker(let marker)? = field, let before, before.value != text else { return }
+        let after: LocatedElement
+        do { after = try await driver.read(marker, on: backend, deadline: deadline) }
+        catch let failure as ToolFailure where failure.code == AutomationFailure.elementNotFoundCode { return }
+        guard after.value == before.value else { return }
         throw ToolFailure("value_not_set", "setting the value had no effect on the \(after.type) \"\(after.label ?? "")\", the first element whose \(marker.key.rawValue) contains \"\(marker.text)\"",
                           hint: "name the text field by id, or by its x and y from ui_describe")
     }

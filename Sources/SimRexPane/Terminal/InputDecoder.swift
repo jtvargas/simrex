@@ -1,5 +1,6 @@
 struct InputDecoder {
     private static let escape: UInt8 = 0x1B
+    private static let kittyID = Array("i=\(ScreenStage.kittyQueryID)".utf8)
     private static let pasteEnd: [UInt8] = [0x1B, 0x5B, 0x32, 0x30, 0x31, 0x7E]
     private static let pasteBeginCode = 200
     private static let sizeReportCode = 48
@@ -110,11 +111,33 @@ struct InputDecoder {
         guard index + 1 < pending.count else { return .incomplete }
         switch pending[index + 1] {
         case 0x5B: return controlSequence(at: index)
+        case 0x5F: return applicationCommand(at: index)
         case 0x4F:
             guard index + 2 < pending.count else { return .incomplete }
             return .events(Self.cursorKey(pending[index + 2]).map { [.key($0)] } ?? [], consumed: 3)
         default: return key(.escape)
         }
+    }
+
+    private func applicationCommand(at index: Int) -> Step {
+        let start = index + 2
+        guard let end = pending[start...].firstIndex(of: Self.escape), end + 1 < pending.count else { return .incomplete }
+        guard pending[end + 1] == UInt8(ascii: "\\") else { return .events([], consumed: end - index) }
+        let consumed = end + 2 - index
+        let command = pending[start..<end]
+        guard command.first == UInt8(ascii: "G"), let separator = command.firstIndex(of: UInt8(ascii: ";")) else {
+            return .events([], consumed: consumed)
+        }
+        var fields = command[(start + 1)..<separator]
+        while !fields.isEmpty {
+            let next = fields.firstIndex(of: UInt8(ascii: ",")) ?? separator
+            if fields[..<next].elementsEqual(Self.kittyID) {
+                return .events([.kittySupported(command[(separator + 1)...].elementsEqual("OK".utf8))], consumed: consumed)
+            }
+            if next == separator { break }
+            fields = fields[(next + 1)...]
+        }
+        return .events([], consumed: consumed)
     }
 
     private mutating func controlSequence(at index: Int) -> Step {

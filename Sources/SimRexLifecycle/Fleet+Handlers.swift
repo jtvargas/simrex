@@ -16,52 +16,42 @@ extension Fleet {
             },
             "sim_down": { call in
                 let params: DownParams = try call.decode()
-                return try await self.down(params.sim, policy: params.policy, deadline: call.deadline).json
+                return try await self.down(params.sim, policy: params.policy, generation: params.generation, deadline: call.deadline).json
             },
         ]
     }
 
     private func listing(includeSpares: Bool, freshSizes: Bool, deadline: Deadline) async throws -> JSONValue {
-        let records = try await list(includeSpares: includeSpares)
-        var states = Dictionary(records.map { ($0.udid, DeviceFile(folder: home.deviceFolder($0.udid)).state) }, uniquingKeysWith: { first, _ in first })
-        let adrift = records.filter { $0.phase == .leased && states[$0.udid] == .booted && !hosts.isRunning(udid: $0.udid) }
+        let (records, damaged) = try ledger.snapshot(includeSpares: includeSpares)
         let cache = SizeCache(home: home)
-        var sizes = cache.load()
-        if freshSizes || !adrift.isEmpty || !cache.covers(records.filter { states[$0.udid] != .missing }.map(\.udid), in: sizes) {
-            let devices = try await simctl.devices(deadline: deadline)
+        let sizes: SizeCache.Snapshot?
+        var states: [String: DeviceFile.State] = [:]
+        if freshSizes, !records.isEmpty {
+            let wanted = Set(records.map(\.udid))
             var bytes: [String: Int64] = [:]
-            for record in records { states[record.udid] = .missing }
-            for device in devices {
+            for device in try await simctl.devices(deadline: deadline) where wanted.contains(device.udid) {
                 states[device.udid] = device.isBooted ? .booted : .shutdown
                 bytes[device.udid] = device.dataBytes > 0 ? device.dataBytes : await sweeper.deviceBytes(device.udid)
             }
             sizes = cache.store(bytes)
-        }
-        for record in adrift where states[record.udid] == .booted {
-            await reviveHost(record.udid, deadline: deadline)
+        } else {
+            sizes = records.isEmpty ? nil : cache.load()
         }
         let stamp = ISO8601DateFormatter()
-        var listing: JSONValue = ["sims": .array(records.map { record in
-            [
+        var listing: JSONValue = ["sims": .array(records.map { record -> JSONValue in
+            let state = freshSizes ? states[record.udid] ?? .missing : DeviceFile(folder: home.deviceFolder(record.udid)).state
+            let bytes = sizes?.bytes[record.udid]
+            return [
                 "sim": .string(record.udid), "name": .string(record.name), "device": .string(record.deviceName), "os": .string(record.osVersion),
-                "state": .string(Self.state(of: record, device: states[record.udid] ?? .missing)), "phase": .string(record.phase.rawValue),
+                "state": .string(Self.state(of: record, device: state)), "phase": .string(record.phase.rawValue),
                 "policy": .string(record.policy.rawValue), "idle_minutes": JSONValue(record.idleSeconds / 60),
-                "last_used": .string(stamp.string(from: record.lastUsedAt)), "size_bytes": JSONValue(sizes?.bytes[record.udid] ?? 0),
+                "project": JSONValue(record.project),
+                "last_used": .string(stamp.string(from: record.lastUsedAt)), "size_bytes": bytes.map { JSONValue($0) } ?? .null,
             ]
         })]
-        let damaged = ledger.unreadable()
         if !damaged.isEmpty { listing["problems"] = JSONValue(damaged.map(Self.damagedRecordProblem)) }
         return listing
     }
-
-    private func reviveHost(_ udid: String, deadline: Deadline) async {
-        let limit = deadline.sooner(of: Self.revivalPatience)
-        guard (try? await simctl.bootstatus(udid, deadline: limit) { _ in }) != nil else { return }
-        await recordHeldSockets(udid, deadline: limit)
-        try? await hosts.ensureRunning(udid: udid, deadline: limit)
-    }
-
-    private static let revivalPatience = Duration.seconds(5)
 
     private static func state(of record: SimRecord, device: DeviceFile.State) -> String {
         if device == .missing { return "missing" }
@@ -74,6 +64,7 @@ extension Fleet {
         var fields: JSONValue = [
             "sim": .string(record.udid), "name": .string(record.name), "device": .string(record.deviceName), "os": .string(record.osVersion),
             "state": "booted", "boot_ms": JSONValue(result.bootMilliseconds), "source": .string(result.source.rawValue),
+            "acquired": .bool(result.acquired), "generation": JSONValue(record.generation), "project": JSONValue(record.project),
             "policy": .string(record.policy.rawValue), "idle_minutes": JSONValue(record.idleSeconds / 60),
         ]
         if let warning = result.warning { fields["warning"] = .string(warning) }
@@ -109,9 +100,6 @@ extension Fleet {
     private struct DownParams: Decodable {
         let sim: String
         let policy: DownPolicy?
-
-        private enum CodingKeys: String, CodingKey {
-            case sim, policy
-        }
+        let generation: String?
     }
 }

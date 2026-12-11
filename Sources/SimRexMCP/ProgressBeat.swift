@@ -46,6 +46,7 @@ struct ProgressBeat: Sendable {
                 beat.yield()
             }, operation: work)
             beat.finish()
+            _ = await group.next()
             group.cancelAll()
             return result
         }
@@ -57,7 +58,7 @@ struct ProgressBeat: Sendable {
         for await _ in beats where wanted() {
             sent += 1
             let elapsed = Int(started.duration(to: .now).seconds.rounded())
-            await writer.send([
+            writer.send([
                 "jsonrpc": "2.0", "method": "notifications/progress",
                 "params": ["progressToken": token, "progress": JSONValue(sent), "message": .string("\(phase.current ?? "\(tool) running") · \(elapsed) s")],
             ])

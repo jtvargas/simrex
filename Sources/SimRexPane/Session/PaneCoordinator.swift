@@ -45,7 +45,16 @@ final class PaneCoordinator {
     var gesture = PointerGesture()
     var notice: PaneNotice?
     var prompt: QuitPrompt?
-    var typeMode = false
+    var typing = PaneTyping()
+    var focusTask: Task<Void, Never>?
+    var terminalFocused = true
+    var isVisible = true
+    var quitting = false
+    var buildProgress: PaneNotice?
+    var buildRevision = 0
+    private(set) var controller: String?
+    private var controlUntil = ContinuousClock.now
+    private var controlTask: Task<Void, Never>?
     var helpOffset = 0
     var heldLandscape: Bool?
     var stopReason: String?
@@ -55,6 +64,11 @@ final class PaneCoordinator {
     var commands: OrderedCalls?
     var eventTask: Task<Void, Never>?
     var statusTask: Task<Void, Never>?
+    var statusClock: Task<Void, Never>?
+    var statusPending = false
+    var statusIssue: PaneNotice?
+    var servicesTask: Task<Void, Never>?
+    var servicesPending = false
     var logsTask: Task<Void, Never>?
 
     private var size = TerminalSize.fallback
@@ -73,7 +87,7 @@ final class PaneCoordinator {
         self.terminal = terminal
         rex = RexLink(home: home, toolchain: toolchain) { [terminal] in terminal.write($0) }
         let target = options.up["name"].stringValue ?? options.sim ?? "a new simulator"
-        banner = Banner(title: target, line: "Starting · about 2 s from the warm spare, 10 to 20 s cold", started: started)
+        banner = Banner(title: target, line: options.sim == nil ? "Resolving simulator" : "Looking up simulator", started: started)
     }
 
     var name: String { summary?.name ?? banner.title }
@@ -94,8 +108,11 @@ final class PaneCoordinator {
     }
 
     func draw() {
+        guard isVisible || mode == .banner else { return }
         let bodyRows = max(0, size.rows - Footer.rows)
-        var footer = Footer(summary: summary?.caption(fitting: size.columns) ?? "", hints: "", notice: notice, prompt: prompt)
+        let owner = controller.map { "\($0) · " } ?? ""
+        var footer = Footer(summary: owner + (summary?.caption(fitting: size.columns - TextColumns.count(owner)) ?? ""),
+                            hints: "", notice: notice ?? buildProgress, prompt: prompt)
         let body: [StyledLine]
         switch mode {
         case .banner:
@@ -105,8 +122,8 @@ final class PaneCoordinator {
             let backdrop = ScreenBackdrop(name: name, unavailable: stage?.unavailable, reportsPixels: size.pixelHeight > 0 && size.pixelWidth > 0,
                                           docked: stage?.isDocked ?? false)
             footer.hints = ScreenRenderer.hints
-            footer.typeMode = typeMode
-            body = ScreenRenderer.body(backdrop, width: size.columns)
+            footer.typeMode = typing.active
+            body = stage?.isInline == true && backdrop.unavailable == nil && backdrop.reportsPixels ? [] : ScreenRenderer.body(backdrop, width: size.columns)
         case .services:
             footer.hints = ServicesRenderer.hints
             body = ServicesRenderer.body(board, height: bodyRows, width: size.columns)
@@ -118,6 +135,25 @@ final class PaneCoordinator {
             body = HelpRenderer.body(height: bodyRows, from: helpOffset)
         }
         terminal.write(painter.paint(PaneFrame.compose(body: body, footer: footer, size: size), size: size))
+    }
+
+    func showControl(_ owner: String) {
+        if owner != "You", controller == "You" { return }
+        controlUntil = .now + Self.noteHold
+        if controller != owner {
+            controller = owner
+            if owner == "You", notice?.tone == .agent { clearNotice() }
+            draw()
+        }
+        guard controlTask == nil else { return }
+        controlTask = Task { @MainActor in
+            while self.controlUntil > .now {
+                try? await Task.sleep(until: self.controlUntil, clock: .continuous)
+            }
+            self.controlTask = nil
+            self.controller = nil
+            self.draw()
+        }
     }
 
     func post(_ notice: PaneNotice, for hold: Duration? = nil) {
@@ -163,17 +199,12 @@ final class PaneCoordinator {
         guard mode != next else { return }
         if let lifted = gesture.cancel() { perform(lifted) }
         mode = next
-        typeMode = false
+        setTyping(false)
         helpOffset = 0
-        stage?.setWanted(next == .screen)
-        logsTask?.cancel()
-        logsTask = nil
-        switch next {
-        case .services: loadServices()
-        case .logs: followLogs()
-        case .banner, .screen, .help: break
-        }
+        if next != .screen { stage?.setWanted(false) }
+        refreshView()
         draw()
+        if next == .screen { stage?.setWanted(true) }
     }
 
     func scrollHelp(by offset: Int) {
@@ -212,7 +243,7 @@ final class PaneCoordinator {
         self.banner = banner
         mode = .banner
         prompt = nil
-        typeMode = false
+        setTyping(false)
         clearNotice()
         runBannerClock()
         draw()
@@ -239,10 +270,7 @@ final class PaneCoordinator {
 
     private func bringUp() async {
         do {
-            let arguments = try await upArguments()
-            let result = try await ProgressScope.$report.withValue({ [weak self] text in Task { @MainActor in self?.showPhase(text) } }) {
-                try await dispatcher.call("sim_up", arguments: arguments, reason: nil)
-            }
+            let result = try await acquireOrAttach()
             guard let summary = SimSummary(up: result) else {
                 throw ToolFailure("protocol", "sim_up answered without a simulator handle", hint: "run `simrex doctor`, then `simrex attach` again")
             }
@@ -258,22 +286,22 @@ final class PaneCoordinator {
         }
     }
 
-    private func upArguments() async throws -> JSONValue {
-        var arguments = options.up.objectValue == nil ? JSONValue.emptyObject : options.up
-        guard let handle = options.sim, !handle.isEmpty else { return arguments }
-        let listing = try await dispatcher.call("sim_list", arguments: .emptyObject, reason: nil)
-        let existing = (listing["sims"].arrayValue ?? []).first { entry in
-            entry["sim"].stringValue?.caseInsensitiveCompare(handle) == .orderedSame || entry["name"].stringValue == handle
-        }
-        if let existing {
-            arguments["name"] = existing["name"]
-        } else if UUID(uuidString: handle) != nil {
-            throw ToolFailure(SimRexError.notFound("").code, "simulator \(handle) no longer exists",
-                              hint: "run `simrex list` to see what exists, or `simrex attach <name>` to start a new one")
+    private func acquireOrAttach() async throws -> JSONValue {
+        let listing: JSONValue
+        if let handle = options.sim, !handle.isEmpty {
+            listing = try await dispatcher.call("sim_list", arguments: .emptyObject, reason: nil)
         } else {
-            arguments["name"] = .string(handle)
+            listing = .emptyObject
         }
-        return arguments
+        switch try PaneTarget(options, listing: listing) {
+        case .attach(let existing):
+            showPhase("Connecting to \(existing["name"].stringValue ?? banner.title)")
+            return existing
+        case .start(let arguments):
+            return try await ProgressScope.$report.withValue({ [weak self] text in Task { @MainActor in self?.showPhase(text) } }) {
+                try await dispatcher.call("sim_up", arguments: arguments, reason: nil)
+            }
+        }
     }
 
     private func goLive(_ summary: SimSummary, source: String?, warning: String?) async {
@@ -282,20 +310,23 @@ final class PaneCoordinator {
         sim = client
         inputs = OrderedCalls(client: client) { [weak self] in self?.post(.failure($0)) }
         commands = OrderedCalls(client: client) { [weak self] in self?.post(.failure($0)) }
-        let stage = ScreenStage(hostBundleID: rex == nil ? nil : RexLink.appBundleID, chromeFile: home.cache.appendingPathComponent(Self.chromeFileName))
-        stage.onChange = { [weak self] in self?.draw() }
+        let stage = ScreenStage(hostBundleID: rex == nil ? nil : RexLink.appBundleID, chromeFile: home.cache.appendingPathComponent(Self.chromeFileName),
+                                write: { [terminal] in terminal.write($0) })
         self.stage = stage
+        stage.setFocused(terminalFocused)
+        isVisible = stage.isVisible
         fitStage()
         stage.showScreen(udid: summary.udid, deviceSetPath: home.deviceSet.path)
+        stage.onChange = { [weak self] in self?.stageChanged() }
         phase = .live
         mode = .screen
-        stage.setWanted(true)
         runBannerClock()
         painter.invalidate()
         rex?.report(.idle, "\(summary.name) ready")
         post(warning.map { .info($0) } ?? .success(Self.arrival(source, after: started.duration(to: .now))))
+        stage.setWanted(true)
         listen()
-        pollStatus()
+        refreshStatus()
         guard let rex else { return }
         rex.follow({ [weak self] in self?.stage?.place($0) }, onLost: { [weak self] in self?.post(.failure($0)) })
         if let problem = await rex.adopt(udid: summary.udid, name: summary.name) { post(.failure(problem)) }

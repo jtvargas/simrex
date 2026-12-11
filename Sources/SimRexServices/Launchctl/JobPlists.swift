@@ -6,15 +6,15 @@ struct JobPlists: Sendable {
 
     let runtimeRoot: String?
     private let paths: [String: String]
+    let labels: Set<String>
 
     init(runtimeRoot: String?, labels: Set<String>) {
         self.runtimeRoot = runtimeRoot
         paths = runtimeRoot.map { Self.index(root: $0, labels: labels) } ?? [:]
+        self.labels = runtimeRoot == nil ? labels : Set(paths.keys)
     }
 
     var rootKnown: Bool { runtimeRoot != nil }
-
-    var labels: Dictionary<String, String>.Keys { paths.keys }
 
     static func locate(runtime: String, labels: Set<String>, runner: any CommandRunning, simctl: @Sendable ([String]) -> Command, deadline: Deadline) async -> JobPlists {
         guard let output = try? await runner.run(simctl(["list", "runtimes", "-j"]), deadline: deadline.sooner(of: .seconds(30))), output.succeeded,

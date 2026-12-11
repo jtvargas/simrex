@@ -10,8 +10,9 @@ enum StopReason: String, Sendable {
 enum HostSignal: Sendable {
     typealias Post = @Sendable (HostSignal) -> Void
 
-    case accepted(Int32)
-    case frame(Int, WireFrame)
+    case accepted(HostIngress.Connection)
+    case frame(Int, WireFrame, HostIngress.Permit)
+    case laneReady(ToolLanes.Lane)
     case closed(Int)
     case finished(Int, ToolJob.Outcome)
     case engineChanged

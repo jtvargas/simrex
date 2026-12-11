@@ -7,8 +7,9 @@ Start with `simrex doctor`. It checks Xcode, the iOS runtime, `idb_companion`, R
 | What you see | Why | What to do |
 |---|---|---|
 | The pane shows text, no screen | The pane's tab is not the one on screen, or the pane is zoomed out | Switch to its tab. The screen hides on purpose when its pane is not visible |
-| The screen is a few points off the pane | First placement uses a stored measurement of Rex's window | Rest the pointer on the pane for a moment. SimRex measures the pane and remembers it |
-| The screen never appears | Rex cannot be asked for its layout, or Screen Recording is off for Rex so its window title cannot be read | `simrex doctor` names which. Services, logs and every agent tool work without the screen |
+| The screen appears separately in Mission Control | The terminal rejected inline graphics or the native overlay was requested | Unset `SIMREX_RENDERER` and reopen the pane in a local Rex client with graphics support |
+| The native overlay is misplaced | The fallback measures the Rex window | Rest the pointer on the pane. Run `SIMREX_RENDERER=native simrex doctor` to check window access |
+| The screen never appears | The display or terminal may not support live frames | Run `simrex doctor --sim <name>`. Try `SIMREX_RENDERER=native simrex attach <name>` or use `simrex screenshot` |
 | A click does nothing | The pane did not have focus; the first click gives it focus | Click again |
 
 The live screen exists only on the Mac that runs the simulator. A remote Rex client sees the pane's text views.

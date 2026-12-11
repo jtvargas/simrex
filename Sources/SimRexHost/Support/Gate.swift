@@ -3,27 +3,38 @@ import Synchronization
 final class Gate: Sendable {
     private struct State {
         var isOpen = false
-        var waiters: [CheckedContinuation<Void, Never>] = []
+        var nextID = 0
+        var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
     }
 
     private let state = Mutex(State())
 
     func passage() async {
-        await withCheckedContinuation { waiter in
-            let isOpen = state.withLock { state -> Bool in
-                if !state.isOpen { state.waiters.append(waiter) }
-                return state.isOpen
+        guard let id = state.withLock({ state -> Int? in
+            if state.isOpen { return nil }
+            state.nextID += 1
+            return state.nextID
+        }) else { return }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                let waiting = state.withLock { state in
+                    guard !state.isOpen, !Task.isCancelled else { return false }
+                    state.waiters[id] = waiter
+                    return true
+                }
+                if !waiting { waiter.resume() }
             }
-            if isOpen { waiter.resume() }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.resume()
         }
     }
 
     func open() {
-        let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
-            defer { state.waiters = [] }
+        let waiters = state.withLock { state in
+            defer { state.waiters = [:] }
             state.isOpen = true
             return state.waiters
         }
-        for waiter in waiters { waiter.resume() }
+        for waiter in waiters.values { waiter.resume() }
     }
 }

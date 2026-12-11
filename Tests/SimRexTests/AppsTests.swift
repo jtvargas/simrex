@@ -186,6 +186,55 @@ import Testing
         #expect(summary.total == 25)
     }
 
+    @Test func buildReuseIsLimitedToTheCanonicalContainerSchemeAndConfiguration() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent("simrex-build-\(UUID().uuidString)")
+        let first = root.appendingPathComponent("one/App.xcodeproj")
+        let second = root.appendingPathComponent("two/App.xcodeproj")
+        let alias = root.appendingPathComponent("Alias.xcodeproj")
+        try manager.createDirectory(at: first, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createDirectory(at: second, withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: first)
+        let project = try BuildContainer.locate(project: nil, workspace: nil, directory: first.deletingLastPathComponent().path)
+        let same = try BuildContainer.locate(project: alias.path, workspace: nil, directory: nil)
+        let other = try BuildContainer.locate(project: second.path, workspace: nil, directory: nil)
+        let key = project.buildKey(scheme: "App/Dev", configuration: "Debug")
+        #expect(key == same.buildKey(scheme: "App/Dev", configuration: "Debug"))
+        #expect(key != other.buildKey(scheme: "App/Dev", configuration: "Debug"))
+        #expect(key != project.buildKey(scheme: "App_Dev", configuration: "Debug"))
+        #expect(key != project.buildKey(scheme: "App/Dev", configuration: "Release"))
+    }
+
+    private func appTarget(_ name: String, configuration: String = "Debug", platform: String = "iphonesimulator") -> JSONValue {
+        ["target": .string(name), "buildSettings": [
+            "PRODUCT_TYPE": "com.apple.product-type.application", "PLATFORM_NAME": .string(platform),
+            "CONFIGURATION": .string(configuration), "TARGET_BUILD_DIR": "/custom build/products",
+            "FULL_PRODUCT_NAME": .string("\(name).app"), "PRODUCT_BUNDLE_IDENTIFIER": .string("example.\(name)"),
+        ]]
+    }
+
+    @Test func productUsesTheRequestedSimulatorConfigurationEvenWhenTheSchemeNamesAnotherApp() throws {
+        let settings = try JSONEncoder().encode([
+            appTarget("Demo", configuration: "Release"), appTarget("Demo", platform: "iphoneos"), appTarget("Actual"),
+        ])
+        let product = try XcodeAppProduct.resolve(settings: settings, scheme: "Demo", configuration: "Debug")
+        #expect(product.path == "/custom build/products/Actual.app")
+        #expect(product.bundleID == "example.Actual")
+        let failure = #expect(throws: ToolFailure.self) {
+            try XcodeAppProduct.resolve(settings: settings, scheme: "Demo", configuration: "Staging")
+        }
+        #expect(failure?.code == "no_app_product")
+    }
+
+    @Test func multipleRunnableTargetsAreAmbiguousEvenWhenOneMatchesTheSchemeName() throws {
+        let settings = try JSONEncoder().encode([appTarget("Demo"), appTarget("Other")])
+        let failure = #expect(throws: ToolFailure.self) {
+            try XcodeAppProduct.resolve(settings: settings, scheme: "Demo", configuration: "Debug")
+        }
+        #expect(failure?.code == "ambiguous")
+    }
+
     private final class Frontmost: FrontmostReporting {
         let answers: Mutex<[FrontmostApp]>
 
@@ -198,15 +247,45 @@ import Testing
         }
     }
 
-    @Test func launchWaitsUntilTheLaunchedAppIsInFront() async {
-        let arriving = Frontmost([.app(pid: 7), .none, .app(pid: 42)])
-        let settle = LaunchSettle(input: nil, frontmost: arriving)
-        #expect(await settle.wait(for: 42, expectingChange: true, deadline: .after(.seconds(3))) == nil)
-        #expect(arriving.answers.withLock { $0 } == [.app(pid: 42)])
+    @Test func launchWaitsUntilTheLaunchedAppIsInFront() async throws {
+        let pid = getpid()
+        let arriving = Frontmost([.app(pid: Int(pid) + 1), .none, .app(pid: Int(pid))])
+        let settle = LaunchSettle(frontmost: arriving) { nil }
+        let state = try await settle.wait(for: pid, deadline: .after(.seconds(3)))
+        #expect(state == .ready(.unknown))
     }
 
-    @Test func launchReportsATimeoutWhenAnotherAppStaysInFront() async {
-        let settle = LaunchSettle(input: nil, frontmost: Frontmost([.app(pid: 7)]))
-        #expect(await settle.wait(for: 42, expectingChange: true, deadline: .after(.milliseconds(350))) == false)
+    @Test func launchReportsATimeoutWhenAnotherAppStaysInFront() async throws {
+        let pid = getpid()
+        let settle = LaunchSettle(frontmost: Frontmost([.app(pid: Int(pid) + 1)])) { .seconds(2) }
+        let state = try await settle.wait(for: pid, deadline: .after(.milliseconds(350)))
+        #expect(state == .launching)
+        #expect(state.settled == "timeout")
+    }
+
+    @Test func aContinuouslyAnimatingAppDoesNotUseTheEntireLaunchDeadline() async throws {
+        let pid = getpid()
+        let settle = LaunchSettle(frontmost: Frontmost([.app(pid: Int(pid))])) { .zero }
+        let deadline = Deadline.after(.seconds(3))
+        let state = try await settle.wait(for: pid, deadline: deadline)
+        #expect(state == .ready(.timeout))
+        #expect(deadline.remaining > .seconds(1))
+    }
+
+    @Test func quietFramesCannotVerifyLaunchWhenTheForegroundIsLost() async throws {
+        let pid = getpid()
+        let settle = LaunchSettle(frontmost: Frontmost([.app(pid: Int(pid)), .unknown])) { .seconds(2) }
+        let state = try await settle.wait(for: pid, deadline: .after(.seconds(3)))
+        #expect(state == .unverified)
+        #expect(state.settled == "unknown")
+    }
+
+    @Test func anExitedProcessTakesPrecedenceOverAStaleForegroundReport() async throws {
+        let pid = Int32.max
+        let settle = LaunchSettle(frontmost: Frontmost([.app(pid: Int(pid))])) { .seconds(2) }
+        let state = try await settle.wait(for: pid, deadline: .after(.seconds(3)))
+        #expect(state == .exited)
+        #expect(state.hint(for: pid)?.contains("logs_crashes") == true)
+        #expect(state.hint(for: pid)?.contains(String(pid)) == true)
     }
 }

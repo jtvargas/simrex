@@ -40,7 +40,8 @@ struct ServiceSelector: Sendable {
             case .feature(let feature): features.append(feature)
             case .category(let category):
                 categories.append(category.id)
-                features.append(ServiceCatalog.Feature(id: category.id, name: category.name, labels: category.labels))
+                let scoped = catalog.feature(category.id) == nil ? category.id : Self.categoryPrefix + category.id
+                features.append(ServiceCatalog.Feature(id: scoped, name: category.name, labels: category.labels))
             case .label(let label): features.append(ServiceCatalog.Feature(id: label, name: catalog.descriptions[label] ?? label, labels: [label]))
             }
         }
@@ -63,9 +64,14 @@ struct ServiceSelector: Sendable {
             return .feature(feature)
         }
         let category = catalog.category(id), feature = catalog.feature(id)
-        if preferFeature, let feature { return .feature(feature) }
+        if let feature {
+            if !preferFeature, let category {
+                throw ToolFailure("ambiguous_service", "'\(id)' names both a feature and a category",
+                                  hint: "use feature:\(id) for \(feature.name) (\(feature.labels.count) services) or category:\(id) for \(category.name) (\(category.labels.count) services)")
+            }
+            return .feature(feature)
+        }
         if let category { return .category(category) }
-        if let feature { return .feature(feature) }
         if catalog.managed.contains(id) { return .label(id) }
         throw unknown(id)
     }

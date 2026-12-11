@@ -15,15 +15,19 @@ struct Footer: Equatable, Sendable {
 
     func lines(width: Int) -> [StyledLine] {
         if let prompt { return [StyledLine(summary, .dim), Self.line(for: prompt, width: width)] }
+        if typeMode {
+            let badge = StyledLine(" TYPE ", TextStyle.accent.reversed)
+            if let notice, let hint = notice.hint {
+                let message = badge.adding(" ctrl+g exits · ", .dim).adding(notice.message, notice.style)
+                return [message, StyledLine("→ " + hint, .dim)]
+            }
+            let firstLine = notice.map { StyledLine($0.message, $0.style) } ?? StyledLine(summary, .dim)
+            return [firstLine, Self.first(of: Self.typeHints.map { badge.adding($0) }, fitting: width)]
+        }
         if let notice {
             let marked = notice.tone == .error ? "✗ " + notice.message : notice.message
             if let hint = notice.hint { return [StyledLine(marked, notice.style), StyledLine("→ " + hint, .dim)] }
             return [StyledLine(summary, .dim), StyledLine(marked, notice.style)]
-        }
-        if typeMode {
-            let badge = StyledLine(" TYPE ", TextStyle.accent.reversed)
-            let shapes = Self.typeHints.map { badge.adding($0) }
-            return [StyledLine(summary, .dim), Self.first(of: shapes, fitting: width)]
         }
         return [StyledLine(summary, .dim), StyledLine(TextColumns.fitted(hints, to: width), .dim)]
     }

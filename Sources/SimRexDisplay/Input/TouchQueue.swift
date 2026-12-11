@@ -4,137 +4,185 @@ import SimHostKit
 import SimRexCore
 
 actor TouchQueue {
-    private static let silenceLimit = Duration.seconds(8)
-    private static let wheelLift = Duration.milliseconds(120)
     private static let wheelStep = 0.035
     private static let swipeStep = Duration.milliseconds(16)
 
     private let executor = DispatchSerialQueue(label: "simrex.display.input", qos: .userInteractive)
-    private let link: DeviceLink
+    private let orientation: @Sendable () -> DeviceOrientation
+    private let send: @Sendable (TouchPhase, FingerBoard.Contact) -> Bool
     private let events: any EventSink
-    private var board = FingerBoard()
-    private var wheels: [Int: (point: UnitPoint, turn: Int)] = [:]
-    private var watchdog: Task<Void, Never>?
+    private var held: FingerBoard?
+    private var stopped = false
 
     nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
 
     init(link: DeviceLink, events: any EventSink) {
-        self.link = link
-        self.events = events
-    }
-
-    func touch(_ phase: TouchPhase, at point: UnitPoint, by client: ClientInfo) throws {
-        try place(phase, at: point, by: client, homeEdge: true)
-        announce("touch", phase: phase, at: point.clamped, by: client)
-    }
-
-    func tap(at point: UnitPoint, hold: Duration, by client: ClientInfo) async throws {
-        try place(.down, at: point, by: client, homeEdge: false)
-        announce("tap", phase: nil, at: point.clamped, by: client)
-        try? await Task.sleep(for: hold)
-        try place(.up, at: point, by: client, homeEdge: false)
-    }
-
-    func swipe(from start: UnitPoint, to end: UnitPoint, duration: Duration, by client: ClientInfo) async throws {
-        let steps = max(Int((duration / Self.swipeStep).rounded()), 2)
-        try touch(.down, at: start, by: client)
-        for step in 1...steps {
-            try? await Task.sleep(for: Self.swipeStep)
-            let share = Double(step) / Double(steps)
-            try touch(.move, at: UnitPoint(x: start.x + (end.x - start.x) * share, y: start.y + (end.y - start.y) * share), by: client)
-        }
-        try touch(.up, at: end, by: client)
-    }
-
-    func pinch(_ phase: TouchPhase, first: UnitPoint, second: UnitPoint) throws {
-        let orientation = link.orientation
-        let sent = link.touchscreen.touch(Self.phase(phase), at: orientation.framebufferPoint(first.clamped),
-                                          and: orientation.framebufferPoint(second.clamped), on: link.panel)
-        guard sent else { throw DisplayFailure.refused("the pinch") }
-    }
-
-    func scroll(at point: UnitPoint, lines: Double, by client: ClientInfo) throws {
-        let moved: UnitPoint
-        let turn: Int
-        if let wheel = wheels[client.id] {
-            moved = UnitPoint(x: wheel.point.x, y: wheel.point.y - lines * Self.wheelStep).clamped
-            turn = wheel.turn + 1
-        } else {
-            guard board.finger(of: client.id) == nil else { return }
-            try place(.down, at: point, by: client, homeEdge: false)
-            announce("touch", phase: .down, at: point.clamped, by: client)
-            moved = UnitPoint(x: point.x, y: point.y - lines * Self.wheelStep).clamped
-            turn = 0
-        }
-        wheels[client.id] = (moved, turn)
-        try touch(.move, at: moved, by: client)
-        Task { [weak self] in
-            try? await Task.sleep(for: Self.wheelLift)
-            await self?.liftWheel(of: client, turn: turn)
-        }
-    }
-
-    func release(client id: Int) {
-        wheels[id] = nil
-        guard let finger = board.finger(of: id) else { return }
-        lift(finger)
-    }
-
-    func releaseAll() {
-        wheels = [:]
-        for finger in board.fingers.values { lift(finger) }
-        watchdog?.cancel()
-        watchdog = nil
-    }
-
-    private func liftWheel(of client: ClientInfo, turn: Int) {
-        guard let wheel = wheels[client.id], wheel.turn == turn else { return }
-        wheels[client.id] = nil
-        try? touch(.up, at: wheel.point, by: client)
-    }
-
-    private func place(_ phase: TouchPhase, at point: UnitPoint, by client: ClientInfo, homeEdge: Bool) throws {
-        let interface = point.clamped
-        let orientation = link.orientation
-        let edge = homeEdge ? HomeGesture.edge(forTouchStartingAt: interface, interface: orientation) : 0
-        guard let contact = board.apply(phase, at: orientation.framebufferPoint(interface), edge: edge, by: client, now: .now) else { return }
-        watch()
-        guard send(contact) else { throw DisplayFailure.refused("the touch") }
-    }
-
-    private func send(_ contact: FingerBoard.Contact) -> Bool {
-        switch contact {
-        case .one(let phase, let point, let edge):
-            link.touchscreen.touch(Self.phase(phase), at: point, on: link.panel, edge: SHEdge(rawValue: edge) ?? .none)
-        case .two(let first, let second):
-            link.touchscreen.touch(.move, at: first, and: second, on: link.panel)
-        }
-    }
-
-    private func lift(_ finger: FingerBoard.Finger) {
-        guard let contact = board.apply(.up, at: finger.point, edge: 0, by: finger.owner, now: .now) else { return }
-        _ = send(contact)
-        announce("touch", phase: .up, at: link.orientation.interfacePoint(finger.point), by: finger.owner)
-    }
-
-    private func watch() {
-        guard watchdog == nil, !board.isEmpty else { return }
-        watchdog = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, await self.liftSilentFingers() else { return }
+        self.init(events: events, orientation: { link.orientation }) { phase, contact in
+            switch contact {
+            case .one(let point, let edge):
+                link.touchscreen.touch(Self.phase(phase), at: point, on: link.panel, edge: SHEdge(rawValue: edge) ?? .none)
+            case .two(let first, let second):
+                link.touchscreen.touch(Self.phase(phase), at: first, and: second, on: link.panel)
             }
         }
     }
 
-    private func liftSilentFingers() -> Bool {
-        for finger in board.silent(since: ContinuousClock.now - Self.silenceLimit) {
-            wheels[finger.owner.id] = nil
-            lift(finger)
+    init(events: any EventSink, orientation: @escaping @Sendable () -> DeviceOrientation,
+         send: @escaping @Sendable (TouchPhase, FingerBoard.Contact) -> Bool) {
+        self.events = events
+        self.orientation = orientation
+        self.send = send
+    }
+
+    func checkAutomationInput(by client: ClientInfo) throws {
+        try Task.checkCancellation()
+        if client.kind != .pane, held?.owner.kind == .pane { throw FingerBoard.humanControl }
+    }
+
+    func touch(_ phase: TouchPhase, at point: UnitPoint, by client: ClientInfo) throws {
+        try checkAutomationInput(by: client)
+        if phase == .down {
+            try begin(.touch, at: point, by: client)
+        } else if let held, held.kind == .touch, held.owner.id == client.id {
+            try update(phase, at: point, on: held)
         }
-        guard board.isEmpty else { return true }
-        watchdog = nil
-        return false
+    }
+
+    func tap(at point: UnitPoint, hold: Duration, by client: ClientInfo) async throws {
+        try await perform(.tap, at: point, by: client) { _ in
+            try await Task.sleep(for: hold)
+        }
+    }
+
+    func swipe(from start: UnitPoint, to end: UnitPoint, duration: Duration, by client: ClientInfo) async throws {
+        let steps = max(Int((duration / Self.swipeStep).rounded()), 2)
+        try await perform(.swipe, at: start, by: client) { queue in
+            for step in 1...steps {
+                try await Task.sleep(for: Self.swipeStep)
+                try Task.checkCancellation()
+                guard let held = queue.held else { throw CancellationError() }
+                let share = Double(step) / Double(steps)
+                let point = UnitPoint(x: start.x + (end.x - start.x) * share, y: start.y + (end.y - start.y) * share)
+                try queue.update(.move, at: point, on: held)
+            }
+        }
+    }
+
+    func pinch(_ phase: TouchPhase, first: UnitPoint, second: UnitPoint, by client: ClientInfo) throws {
+        try checkAutomationInput(by: client)
+        let orientation = orientation()
+        let contact = FingerBoard.Contact.two(orientation.framebufferPoint(first.clamped), orientation.framebufferPoint(second.clamped))
+        if phase == .down {
+            try begin(.pinch, contact: contact, by: client)
+        } else if let held, held.kind == .pinch, held.owner.id == client.id {
+            try update(phase, contact: contact, on: held)
+        }
+    }
+
+    func scroll(at point: UnitPoint, lines: Double, by client: ClientInfo) throws {
+        try checkAutomationInput(by: client)
+        let origin: UnitPoint
+        if let held, held.owner.id == client.id {
+            guard held.kind == .wheel, case .one(let position, _) = held.contact else { return }
+            origin = orientation().interfacePoint(position)
+        } else {
+            try begin(.wheel, at: point, by: client)
+            origin = point
+        }
+        guard let held else { return }
+        try update(.move, at: UnitPoint(x: origin.x, y: origin.y - lines * Self.wheelStep), on: held)
+    }
+
+    func release(client id: Int) {
+        if let held, held.owner.id == id { try? lift(held) }
+    }
+
+    func releaseAll() {
+        stopped = true
+        if let held { try? lift(held) }
+    }
+
+    private func perform(_ kind: FingerBoard.Kind, at point: UnitPoint, by client: ClientInfo,
+                         motion: @escaping @Sendable (isolated TouchQueue) async throws -> Void) async throws {
+        try checkAutomationInput(by: client)
+        let gesture = try begin(kind, at: point, by: client)
+        let task = Task { try await motion(self) }
+        gesture.work = task
+        do {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            try Task.checkCancellation()
+            guard held === gesture else { throw CancellationError() }
+            try lift(gesture)
+        } catch {
+            if held === gesture { try? lift(gesture) }
+            if gesture.interruptedByHuman { throw FingerBoard.humanControl }
+            throw error
+        }
+    }
+
+    @discardableResult
+    private func begin(_ kind: FingerBoard.Kind, at point: UnitPoint, by client: ClientInfo) throws -> FingerBoard {
+        let orientation = orientation()
+        let point = point.clamped
+        let edge = kind == .touch || kind == .swipe ? HomeGesture.edge(forTouchStartingAt: point, interface: orientation) : 0
+        let gesture = try begin(kind, contact: .one(orientation.framebufferPoint(point), edge: edge), by: client)
+        announce(kind == .tap ? "tap" : "touch", phase: kind == .tap ? nil : .down, at: point, by: client)
+        return gesture
+    }
+
+    @discardableResult
+    private func begin(_ kind: FingerBoard.Kind, contact: FingerBoard.Contact, by client: ClientInfo) throws -> FingerBoard {
+        guard !stopped else { throw CancellationError() }
+        if let held {
+            held.interruptedByHuman = client.kind == .pane && held.owner.kind != .pane
+            try lift(held)
+        }
+        guard send(.down, contact) else { throw DisplayFailure.refused("the touch") }
+        let gesture = FingerBoard(kind: kind, owner: client, contact: contact)
+        held = gesture
+        if let first = gesture.liftDeadline {
+            gesture.work = Task { [weak self] in
+                var deadline: ContinuousClock.Instant? = first
+                while let next = deadline {
+                    try await Task.sleep(until: next, clock: .continuous)
+                    deadline = await self?.expire(at: .now)
+                }
+            }
+        }
+        return gesture
+    }
+
+    func expire(at now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
+        guard !Task.isCancelled, let gesture = held, let deadline = gesture.liftDeadline else { return nil }
+        guard deadline <= now else { return deadline }
+        try? lift(gesture)
+        return nil
+    }
+
+    private func update(_ phase: TouchPhase, at point: UnitPoint, on gesture: FingerBoard) throws {
+        guard case .one(_, let edge) = gesture.contact else { return }
+        let point = point.clamped
+        try update(phase, contact: .one(orientation().framebufferPoint(point), edge: edge), on: gesture)
+        if phase == .move { announce("touch", phase: phase, at: point, by: gesture.owner) }
+    }
+
+    private func update(_ phase: TouchPhase, contact: FingerBoard.Contact, on gesture: FingerBoard) throws {
+        gesture.contact = contact
+        if phase == .up { return try lift(gesture) }
+        guard send(.move, contact) else {
+            try? lift(gesture)
+            throw DisplayFailure.refused("the touch")
+        }
+        gesture.seen = .now
+    }
+
+    private func lift(_ gesture: FingerBoard) throws {
+        held = nil
+        gesture.work?.cancel()
+        guard send(.up, gesture.contact) else { throw DisplayFailure.refused("the touch") }
+        if gesture.kind != .tap, case .one(let point, _) = gesture.contact {
+            announce("touch", phase: .up, at: orientation().interfacePoint(point), by: gesture.owner)
+        }
     }
 
     private func announce(_ kind: String, phase: TouchPhase?, at point: UnitPoint, by client: ClientInfo) {

@@ -9,9 +9,10 @@ extension Fleet {
             progress?(step)
             scope?(step.phase.words)
         }
-        let requestedName = request.name.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-        if let requestedName, let existing = try namedRecord(requestedName),
-           let result = try await resume(existing, request, deadline: deadline, report: report) {
+        let acquisition = try Acquisition(request)
+        let requestedName = acquisition.request.name
+        if let existing = try acquisition.existing(in: ledger.all()),
+           let result = try await resume(existing, acquisition, deadline: deadline, report: report) {
             return result
         }
         if let requestedName, UUID(uuidString: requestedName) != nil {
@@ -22,76 +23,39 @@ extension Fleet {
         let profile = try services.resolveProfile(named: request.profile, requires: request.requires)
         let target = try await catalog(deadline: deadline).resolve(device: request.device, os: request.os)
         let name = requestedName ?? "sim-" + UUID().uuidString.prefix(6).lowercased()
-        if let leased = try await leaseSpare(name: name, target: target, profile: profile, request: request, deadline: deadline, report: report) {
-            return try await start(leased, source: .spare, deadline: deadline, report: report)
+        if spareLimit > 0, let leased = try acquisition.leaseSpare(in: ledger, name: name, target: target, profile: profile) {
+            report(UpProgress(.leasing))
+            if try await renameSpare(leased, deadline: deadline) {
+                return try await start(leased, source: .spare, deadline: deadline, report: report)
+            }
         }
-        if let requestedName, let rival = try namedRecord(requestedName),
-           let result = try await resume(rival, request, deadline: deadline, report: report) {
+        if let rival = try acquisition.existing(in: ledger.all()),
+           let result = try await resume(rival, acquisition, deadline: deadline, report: report) {
             return result
         }
         report(UpProgress(.creating))
         let udid = try await simctl.create(name: name, deviceType: target.deviceType, runtime: target.runtime, deadline: deadline)
-        let record = SimRecord(
+        var record = SimRecord(
             udid: udid, name: name, deviceType: target.deviceType, runtime: target.runtime, setPath: home.deviceSet.path, phase: .leased,
             policy: request.policy ?? .ephemeral, profile: profile, idleSeconds: Self.idleSeconds(request.idleMinutes) ?? Self.defaultIdleSeconds,
-            holder: request.holder, project: request.project, paths: layout.hostFolders(udid))
+            holder: request.holder, project: acquisition.request.project, paths: layout.hostFolders(udid))
+        acquisition.begin(&record)
         let rival: SimRecord?
         do {
-            rival = try ledger.insert(record) { $0.name == name && ($0.phase == .leased || $0.phase == .kept) }
+            rival = try ledger.insert(record) { acquisition.matches($0) || ($0.name == name && $0.phase != .spare) }
         } catch {
-            _ = try? await simctl.delete(udid, deadline: .after(.seconds(30)))
+            if ledger.record(udid) == nil { _ = try? await simctl.delete(udid, deadline: .after(.seconds(30))) }
             throw error
         }
         if let rival {
-            _ = try? await simctl.delete(udid, deadline: .after(.seconds(30)))
-            guard let result = try await resume(rival, request, deadline: deadline, report: report) else {
+            if rival.udid != udid { _ = try? await simctl.delete(udid, deadline: .after(.seconds(30))) }
+            guard let existing = try acquisition.existing(in: ledger.all()), existing.udid == rival.udid,
+                  let result = try await resume(existing, acquisition, deadline: deadline, report: report) else {
                 throw ToolFailure("conflict", "another caller was creating '\(name)' at the same time", hint: "call sim_up again with the same name", retryable: true)
             }
             return result
         }
         return try await start(record, source: .cold, deadline: deadline, report: report)
-    }
-
-    public func refillSpare(like record: SimRecord) async {
-        let deadline = Deadline.after(.seconds(240))
-        guard (try? home.prepare()) != nil, let spare = await spareToWarm(like: record, deadline: deadline) else { return }
-        let udid = spare.udid
-        do {
-            try await services.seed(udid: udid, runtime: spare.runtime, profile: spare.profile, deadline: deadline)
-            try await simctl.boot(udid, deadline: deadline)
-            try await simctl.bootstatus(udid, deadline: deadline) { _ in }
-            await recordSockets(udid, deadline: deadline)
-            try await simctl.shutdown(udid, deadline: deadline)
-            try ledger.update(udid) { $0.holder = nil }
-        } catch {
-            _ = await erase(ledger.record(udid) ?? spare, deadline: .after(.seconds(60)))
-        }
-    }
-
-    private func spareToWarm(like record: SimRecord, deadline: Deadline) async -> SimRecord? {
-        let abandoned = try? ledger.claim(where: { Self.isSpare($0, like: record) && ProcessClaim.warming.isAbandoned($0.holder) }) {
-            $0.holder = ProcessClaim.warming.mark()
-        }
-        if let abandoned { return abandoned }
-        guard let records = try? ledger.all(), !records.contains(where: { Self.isSpare($0, like: record) }) else { return nil }
-        let shortType = record.deviceType.split(separator: ".").last.map(String.init) ?? record.deviceType
-        let name = "simrex-spare-\(shortType)-\(record.profile.name ?? "custom")"
-        guard let udid = try? await simctl.create(name: name, deviceType: record.deviceType, runtime: record.runtime, deadline: deadline) else { return nil }
-        let spare = SimRecord(
-            udid: udid, name: name, deviceType: record.deviceType, runtime: record.runtime, setPath: home.deviceSet.path, phase: .spare,
-            policy: .ephemeral, profile: record.profile, idleSeconds: record.idleSeconds, holder: ProcessClaim.warming.mark(),
-            paths: layout.hostFolders(udid))
-        let inserted = (try? ledger.insert(spare) { Self.isSpare($0, like: record) } == nil) ?? false
-        guard inserted else {
-            _ = try? await simctl.delete(udid, deadline: .after(.seconds(30)))
-            return nil
-        }
-        return spare
-    }
-
-    private static func isSpare(_ candidate: SimRecord, like record: SimRecord) -> Bool {
-        candidate.phase == .spare && candidate.deviceType == record.deviceType && candidate.runtime == record.runtime
-            && candidate.profile.name == record.profile.name
     }
 
     static let defaultIdleSeconds = 1800
@@ -106,48 +70,39 @@ extension Fleet {
         return try await DeviceCatalog(runtimes: runtimes, deviceTypes: deviceTypes)
     }
 
-    private func namedRecord(_ handle: String) throws -> SimRecord? {
-        let usable = try ledger.all().filter { $0.phase == .leased || $0.phase == .kept }
-        return usable.first { $0.udid.caseInsensitiveCompare(handle) == .orderedSame } ?? usable.first { $0.name == handle }
+    private func renameSpare(_ leased: SimRecord, deadline: Deadline) async throws -> Bool {
+        do {
+            try await simctl.rename(leased.udid, to: leased.name, deadline: deadline)
+            return true
+        } catch {
+            let released = try ledger.finishTransition(leased)
+            guard let claim = try ledger.claimRetirement(released, policy: .delete) else { throw Ledger.conflict(leased.udid) }
+            _ = try await eraseClaimed(claim, deadline: deadline)
+            try Task.checkCancellation()
+            return false
+        }
     }
 
-    private func resume(_ existing: SimRecord, _ request: UpRequest, deadline: Deadline, report: @Sendable (UpProgress) -> Void) async throws -> UpResult? {
-        guard let device = try await simctl.device(existing.udid, deadline: deadline) else {
-            _ = await erase(existing, deadline: deadline)
+    private func resume(_ existing: SimRecord, _ acquisition: Acquisition, deadline: Deadline,
+                        report: @Sendable (UpProgress) -> Void) async throws -> UpResult? {
+        var snapshot = existing
+        while snapshot.transitioning {
+            guard snapshot.phase == .leased, !deadline.expired else { throw Ledger.conflict(existing.udid) }
+            try await Task.sleep(for: .milliseconds(100))
+            guard let current = ledger.record(existing.udid), current.phase == .leased,
+                  current.generation == existing.generation else { throw Ledger.conflict(existing.udid) }
+            snapshot = current
+        }
+        guard let device = try await simctl.device(snapshot.udid, deadline: deadline) else {
+            guard let claim = try ledger.claimRetirement(snapshot, policy: .delete, when: { !hosts.isRunning(udid: $0.udid) }) else {
+                throw Ledger.conflict(snapshot.udid)
+            }
+            _ = try await eraseClaimed(claim, deadline: deadline)
             return nil
         }
-        let wanted = try requestedProfile(request, for: existing)
-        let renewed = try ledger.update(existing.udid) { record in
-            record.phase = .leased
-            record.lastUsedAt = Date()
-            record.policy = request.policy ?? record.policy
-            record.idleSeconds = Self.idleSeconds(request.idleMinutes) ?? record.idleSeconds
-            record.holder = request.holder ?? record.holder
-            record.project = request.project ?? record.project
-            if let wanted, !device.isBooted { record.profile = wanted }
-        }
-        guard let renewed else { return nil }
-        if device.isBooted {
-            if !hosts.isRunning(udid: renewed.udid) {
-                report(UpProgress(.booting))
-                do {
-                    try await simctl.bootstatus(renewed.udid, deadline: deadline) { _ in }
-                } catch {
-                    throw deletedMeanwhile(renewed.udid) ?? retryable(error, hint: "call sim_up again with the name '\(renewed.name)' to retry, or sim_down to remove it")
-                }
-                await recordHeldSockets(renewed.udid, deadline: deadline)
-            }
-            report(UpProgress(.host))
-            try await ensureHost(renewed.udid, deadline: deadline)
-            let unapplied = wanted.flatMap { $0 != renewed.profile ? $0 : nil }
-            return UpResult(record: renewed, bootMilliseconds: 0, source: .existing,
-                            warning: unapplied == nil ? nil : Self.runningProfileWarning(renewed.name), adoptProfile: unapplied)
-        }
-        if !device.isShutdown {
-            try await simctl.shutdown(renewed.udid, deadline: deadline)
-        }
-        await reapOrphans(renewed.udid, deadline: deadline)
-        return try await start(renewed, source: .existing, deadline: deadline, report: report)
+        let wanted = try requestedProfile(acquisition.request, for: snapshot)
+        let renewed = try acquisition.renew(snapshot, in: ledger, profile: device.isBooted ? nil : wanted)
+        return try await start(renewed, source: .existing, device: device, wanted: wanted, deadline: deadline, report: report)
     }
 
     private func requestedProfile(_ request: UpRequest, for record: SimRecord) throws -> ProfileSpec? {
@@ -160,52 +115,50 @@ extension Fleet {
         "'\(name)' is already running, so the requested profile and features were not applied; call services_require to switch features on now, or sim_down with policy keep and sim_up again to boot with them"
     }
 
-    private func leaseSpare(name: String, target: DeviceTarget, profile: ProfileSpec, request: UpRequest, deadline: Deadline,
-                            report: @Sendable (UpProgress) -> Void) async throws -> SimRecord? {
-        let leased = try ledger.claim(where: {
-            $0.phase == .spare && $0.holder == nil && $0.deviceType == target.deviceType && $0.runtime == target.runtime && $0.profile.name == profile.name
-        }) { record in
-            record.name = name
-            record.phase = .leased
-            record.policy = request.policy ?? .ephemeral
-            record.profile = profile
-            record.idleSeconds = Self.idleSeconds(request.idleMinutes) ?? Self.defaultIdleSeconds
-            record.holder = request.holder
-            record.project = request.project
-            record.lastUsedAt = Date()
-        }
-        guard let leased else { return nil }
-        report(UpProgress(.leasing))
+    private func start(_ record: SimRecord, source: UpSource, device: SimDevice? = nil, wanted: ProfileSpec? = nil,
+                       deadline: Deadline, report: @Sendable (UpProgress) -> Void) async throws -> UpResult {
         do {
-            try await simctl.rename(leased.udid, to: name, deadline: deadline)
-            return leased
+            let elapsed: Int
+            if let device, device.isBooted {
+                if !hosts.isRunning(udid: record.udid) {
+                    report(UpProgress(.booting))
+                    try await simctl.bootstatus(record.udid, deadline: deadline) { _ in }
+                    await recordHeldSockets(record.udid, deadline: deadline)
+                }
+                elapsed = 0
+            } else {
+                if let device {
+                    if !device.isShutdown { try await simctl.shutdown(record.udid, deadline: deadline) }
+                    await reapOrphans(record.udid, deadline: deadline)
+                }
+                elapsed = try await boot(record, deadline: deadline, report: report)
+            }
+            report(UpProgress(.host))
+            try await ensureHost(record.udid, deadline: deadline)
+            let completed = try ledger.finishTransition(record)
+            let unapplied = wanted.flatMap { $0 != completed.profile ? $0 : nil }
+            return UpResult(record: completed, bootMilliseconds: elapsed, source: source,
+                            warning: unapplied == nil ? nil : Self.runningProfileWarning(completed.name), adoptProfile: unapplied)
         } catch {
-            _ = await erase(leased, deadline: deadline)
-            return nil
+            _ = try? ledger.finishTransition(record)
+            throw retryable(error, hint: "call sim_up again with the name '\(record.name)' to retry, or sim_down to remove it")
         }
     }
 
-    private func start(_ record: SimRecord, source: UpSource, deadline: Deadline, report: @Sendable (UpProgress) -> Void) async throws -> UpResult {
-        let retryHint = "call sim_up again with the name '\(record.name)' to retry, or sim_down to remove it"
+    private func boot(_ record: SimRecord, deadline: Deadline, report: @Sendable (UpProgress) -> Void) async throws -> Int {
         let clock = ContinuousClock()
         let began = clock.now
-        do {
-            report(UpProgress(.seeding))
-            try await services.seed(udid: record.udid, runtime: record.runtime, profile: record.profile, deadline: deadline)
-            report(UpProgress(.booting))
-            try await simctl.boot(record.udid, deadline: deadline)
-            try await simctl.bootstatus(record.udid, deadline: deadline) { stage in
-                report(UpProgress(.booting, detail: "\(stage.summary) (\(stage.elapsed))"))
-            }
-        } catch {
-            throw deletedMeanwhile(record.udid) ?? retryable(error, hint: retryHint)
+        report(UpProgress(.seeding))
+        try await services.seed(udid: record.udid, runtime: record.runtime, profile: record.profile, deadline: deadline)
+        report(UpProgress(.booting))
+        try await simctl.boot(record.udid, deadline: deadline)
+        try await simctl.bootstatus(record.udid, deadline: deadline) { stage in
+            report(UpProgress(.booting, detail: "\(stage.summary) (\(stage.elapsed))"))
         }
         let bootMilliseconds = began.duration(to: clock.now).milliseconds
         report(UpProgress(.recording))
         await recordSockets(record.udid, deadline: deadline)
-        report(UpProgress(.host))
-        try await ensureHost(record.udid, deadline: deadline)
-        return UpResult(record: ledger.record(record.udid) ?? record, bootMilliseconds: bootMilliseconds, source: source)
+        return bootMilliseconds
     }
 
     private func ensureHost(_ udid: String, deadline: Deadline) async throws {
@@ -236,7 +189,7 @@ extension Fleet {
         }
     }
 
-    private func recordSockets(_ udid: String, deadline: Deadline) async {
+    func recordSockets(_ udid: String, deadline: Deadline) async {
         var folders: [String] = []
         for attempt in 0..<5 {
             if attempt > 0 { try? await Task.sleep(for: .milliseconds(200)) }

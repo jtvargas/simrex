@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SimRex {
-    public static let version = "0.1.0"
+    public static let version = "0.2.0"
     public static let wireVersion = 1
 }
 
@@ -116,7 +116,7 @@ public protocol FootprintRecording: Sendable {
 }
 
 public protocol ProfileRecording: Sendable {
-    func saveProfile(_ profile: ProfileSpec, for udid: String) async
+    func saveProfile(_ profile: ProfileSpec, for udid: String) async throws
 }
 
 public protocol ServiceProvisioning: Sendable {
@@ -166,6 +166,10 @@ public enum DeviceOrientation: String, Codable, Sendable, CaseIterable {
     case landscapeLeft = "landscape_left"
     case landscapeRight = "landscape_right"
     case portraitUpsideDown = "portrait_upside_down"
+}
+
+public protocol AutomationInputChecking: Sendable {
+    func checkAutomationInput(by client: ClientInfo) async throws
 }
 
 public protocol InputInjecting: Sendable {

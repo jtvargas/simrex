@@ -7,7 +7,7 @@ struct AttachCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "attach",
         abstract: "Show a simulator in this Rex pane, starting it when needed.",
-        discussion: "With no name the simulator is named after the current folder.")
+        discussion: "With no name, reuse this project's simulator or start one. Pass a name or UDID if more than one matches.")
 
     @Argument(help: "Simulator name or UDID; a new name starts a new simulator.")
     var sim: String?
@@ -15,7 +15,7 @@ struct AttachCommand: ParsableCommand {
     @OptionGroup var shape: SimShape
 
     func run() throws {
-        let plan = AttachPlan(sim: sim, shape: shape.arguments(name: nil), directory: FileManager.default.currentDirectoryPath)
+        let plan = try AttachPlan(sim: sim, shape: shape.arguments(name: nil), directory: ProjectTarget.discover().root.path)
         let (client, options) = try MainThread.wait {
             let client = try await Composition.client(.pane)
             return (client, try await plan.options { try await client.fleet.resolve($0) })
@@ -36,12 +36,11 @@ struct AttachPlan: Sendable {
     func options(resolve: (String) async throws -> SimRecord) async throws -> PaneOptions {
         var up = shape
         up["project"] = .string(directory)
-        guard let sim else {
-            if let name = Self.folderName(directory) { up["name"] = .string(name) }
-            return PaneOptions(sim: nil, up: up)
-        }
+        guard let sim else { return PaneOptions(sim: nil, up: up) }
         do {
-            up["name"] = .string(try await resolve(sim).name)
+            let record = try await resolve(sim)
+            up["name"] = .string(record.name)
+            return PaneOptions(sim: record.udid, up: up)
         } catch let failure as ToolFailure where failure.code == Self.missingCode {
             guard UUID(uuidString: sim) == nil else {
                 throw CleanExit.message("simulator \(sim) no longer exists, so there is nothing to attach to")
@@ -49,11 +48,5 @@ struct AttachPlan: Sendable {
             up["name"] = .string(sim)
         }
         return PaneOptions(sim: sim, up: up)
-    }
-
-    static func folderName(_ directory: String) -> String? {
-        let folder = URL(fileURLWithPath: directory).lastPathComponent.lowercased()
-        let name = String(folder.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-        return name.contains { $0 != "-" } ? name : nil
     }
 }

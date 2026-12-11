@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import SimRexCore
+import Synchronization
 
 struct BuildError: Sendable, Hashable {
     let file: String?
@@ -71,6 +73,11 @@ enum BuildContainer: Sendable, Equatable {
         }
     }
 
+    func buildKey(scheme: String, configuration: String) -> String {
+        let identity = (arguments + [scheme, configuration]).joined(separator: "\0")
+        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func locate(project: String?, workspace: String?, directory: String?) throws -> BuildContainer {
         if let workspace { return .workspace(try resolve(workspace, in: directory)) }
         if let project { return .project(try resolve(project, in: directory)) }
@@ -83,8 +90,8 @@ enum BuildContainer: Sendable, Equatable {
         }
         let workspaces = entries.filter { $0.hasSuffix(".xcworkspace") }.sorted()
         let projects = entries.filter { $0.hasSuffix(".xcodeproj") }.sorted()
-        if workspaces.count == 1 { return .workspace(folder + "/" + workspaces[0]) }
-        if workspaces.isEmpty, projects.count == 1 { return .project(folder + "/" + projects[0]) }
+        if workspaces.count == 1 { return .workspace(try resolve(workspaces[0], in: folder)) }
+        if workspaces.isEmpty, projects.count == 1 { return .project(try resolve(projects[0], in: folder)) }
         let found = workspaces + projects
         guard !found.isEmpty else {
             throw ToolFailure("not_found", "no .xcodeproj or .xcworkspace in \(folder)", hint: "pass project or workspace with a full path, or the directory that holds one")
@@ -105,13 +112,81 @@ enum BuildContainer: Sendable, Equatable {
         guard FileManager.default.fileExists(atPath: full) else {
             throw ToolFailure("not_found", "\(full) does not exist", hint: "check the path of the .xcodeproj or .xcworkspace")
         }
-        return full
+        return URL(fileURLWithPath: full).resolvingSymlinksInPath().standardizedFileURL.path
     }
 }
 
-struct XcodeBuilder: Sendable {
-    let context: SimContext
-    let apps: AppController
+package struct XcodeAppProduct: Sendable {
+    let path: String
+    let bundleID: String?
+
+    private struct Target: Decodable {
+        let target: String
+        let buildSettings: Settings
+    }
+
+    private struct Settings: Decodable {
+        let PRODUCT_TYPE: String?
+        let PLATFORM_NAME: String?
+        let CONFIGURATION: String?
+        let TARGET_BUILD_DIR: String?
+        let FULL_PRODUCT_NAME: String?
+        let PRODUCT_BUNDLE_IDENTIFIER: String?
+    }
+
+    package static func resolve(settings: Data, scheme: String, configuration: String) throws -> XcodeAppProduct {
+        guard let targets = try? JSONDecoder().decode([Target].self, from: settings) else {
+            throw ToolFailure("build_failed", "cannot read xcodebuild settings for \(scheme)",
+                              hint: "inspect xcodebuild -showBuildSettings -json for this scheme")
+        }
+        let applications = targets.filter {
+            let settings = $0.buildSettings
+            return settings.PRODUCT_TYPE == "com.apple.product-type.application"
+                && settings.PLATFORM_NAME == "iphonesimulator" && settings.CONFIGURATION == configuration
+        }
+        guard let application = applications.first else {
+            throw ToolFailure("no_app_product", "\(scheme) has no iOS Simulator app for \(configuration)",
+                              hint: "pass a scheme and configuration that build an iOS application")
+        }
+        guard applications.count == 1 else {
+            throw ToolFailure("ambiguous", "\(scheme) builds multiple iOS apps: \(applications.map(\.target).joined(separator: ", "))",
+                              hint: "choose a scheme with one iOS app or use app_install with the exact .app path")
+        }
+        let settings = application.buildSettings
+        guard let directory = settings.TARGET_BUILD_DIR, directory.hasPrefix("/"),
+              let name = settings.FULL_PRODUCT_NAME, name.hasSuffix(".app"), !name.contains("/") else {
+            throw ToolFailure("no_app_product", "no app path for \(application.target) in \(configuration)",
+                              hint: "check TARGET_BUILD_DIR and FULL_PRODUCT_NAME in xcodebuild -showBuildSettings")
+        }
+        return XcodeAppProduct(path: (directory as NSString).appendingPathComponent(name), bundleID: settings.PRODUCT_BUNDLE_IDENTIFIER)
+    }
+}
+
+final class XcodeBuilder: Sendable {
+    private let context: SimContext
+    private let apps: AppController
+    private let current = Mutex<JSONValue?>(nil)
+
+    init(context: SimContext, apps: AppController) {
+        self.context = context
+        self.apps = apps
+    }
+
+    var progress: JSONValue? { current.withLock { $0 } }
+
+    private enum Phase: String {
+        case build, install, launch, done, failed
+    }
+
+    private func report(_ phase: Phase, _ text: String, for call: ToolCall, hint: String? = nil, readiness: String? = nil) {
+        var data: JSONValue = [
+            "tool": .string(call.name), "client_id": JSONValue(call.client.id), "phase": .string(phase.rawValue), "text": .string(text),
+        ]
+        if let hint { data["hint"] = .string(hint) }
+        if let readiness { data["readiness"] = .string(readiness) }
+        current.withLock { $0 = phase == .done || phase == .failed ? nil : data }
+        context.events.publish(HostEvent(EventName.note, data))
+    }
 
     private struct Params: Decodable {
         let scheme: String
@@ -122,31 +197,50 @@ struct XcodeBuilder: Sendable {
     }
 
     func buildAndRun(_ call: ToolCall) async throws -> JSONValue {
-        let params = try call.decode(Params.self)
+        do {
+            return try await run(call, params: call.decode(Params.self))
+        } catch {
+            let failure = ToolFailure(error)
+            report(.failed, String(failure.message.prefix(240)), for: call, hint: failure.hint ?? "check the app_build_run error before retrying")
+            throw error
+        }
+    }
+
+    private func run(_ call: ToolCall, params: Params) async throws -> JSONValue {
         let container = try BuildContainer.locate(project: params.project, workspace: params.workspace, directory: params.directory)
         let configuration = params.configuration ?? "Debug"
-        let derivedData = context.home.buildFolder(context.udid).appendingPathComponent(params.scheme.replacingOccurrences(of: "/", with: "_"))
+        let root = context.home.buildFolder(context.udid)
+        let derivedData = root.appendingPathComponent(container.buildKey(scheme: params.scheme, configuration: configuration))
         try FileManager.default.createDirectory(at: derivedData, withIntermediateDirectories: true)
-        await context.footprint.record(paths: [context.home.buildFolder(context.udid).path], for: context.udid)
+        await context.footprint.record(paths: [root.path], for: context.udid)
 
+        report(.build, "Building \(params.scheme) (\(configuration))", for: call)
         let started = ContinuousClock.now
-        let command = Command(context.toolchain.xcodebuild, container.arguments + [
+        let arguments = container.arguments + [
             "-scheme", params.scheme, "-configuration", configuration, "-destination", "generic/platform=iOS Simulator",
-            "-derivedDataPath", derivedData.path, "-quiet", "build",
-        ])
+            "-derivedDataPath", derivedData.path,
+        ]
+        let command = Command(context.toolchain.xcodebuild, arguments + ["-quiet", "build"])
         let output = try await context.runner.run(command, deadline: call.deadline)
         let buildMilliseconds = (ContinuousClock.now - started).milliseconds
         guard output.succeeded else { throw failure(output, scheme: params.scheme) }
 
-        let appPath = try product(in: derivedData, scheme: params.scheme, configuration: configuration)
-        let installed = try await apps.install(path: appPath, deadline: call.deadline)
+        let query = Command(context.toolchain.xcodebuild, arguments + ["-showBuildSettings", "-json"])
+        let settings = try await context.runner.run(query, deadline: call.deadline)
+        guard settings.succeeded else { throw failure(settings, scheme: params.scheme) }
+        let product = try XcodeAppProduct.resolve(settings: settings.stdout, scheme: params.scheme, configuration: configuration)
+        report(.install, "Installing \((product.path as NSString).lastPathComponent)", for: call)
+        let installed = try await apps.install(path: product.path, expectedBundleID: product.bundleID, deadline: call.deadline)
+        report(.launch, "Launching \(installed.bundle.bundleID)", for: call)
         let launched = try await apps.launch(
             bundleID: installed.bundle.bundleID, arguments: [], environment: [:], relaunch: true, deadline: call.deadline)
-        return [
-            "bundle_id": .string(installed.bundle.bundleID), "pid": JSONValue(launched.pid), "app_path": .string(appPath),
-            "build_ms": JSONValue(buildMilliseconds), "suggested_features": JSONValue(installed.suggestedFeatures),
-            "log_focus": .string(launched.executable), "errors": [],
-        ]
+        let readiness = launched["readiness"].stringValue
+        report(readiness == "exited" ? .failed : .done, "\(params.scheme) · \(readiness ?? "unverified")", for: call,
+               hint: launched["hint"].stringValue, readiness: readiness)
+        return launched.merging([
+            "app_path": .string(product.path), "build_ms": JSONValue(buildMilliseconds),
+            "suggested_features": JSONValue(installed.suggestedFeatures), "errors": [],
+        ])
     }
 
     private func failure(_ output: CommandOutput, scheme: String) -> ToolFailure {
@@ -162,27 +256,5 @@ struct XcodeBuilder: Sendable {
             hint: errors.contains { $0.file != nil }
                 ? "fix the listed file and line, then call app_build_run again"
                 : "fix what the message names (scheme, project or configuration), then call app_build_run again")
-    }
-
-    private func product(in derivedData: URL, scheme: String, configuration: String) throws -> String {
-        let manager = FileManager.default
-        let products = derivedData.appendingPathComponent("Build/Products")
-        let suffix = "-iphonesimulator"
-        let folders = ((try? manager.contentsOfDirectory(atPath: products.path)) ?? []).filter { $0.hasSuffix(suffix) }
-        let ordered = folders.filter { $0 == configuration + suffix } + folders.filter { $0 != configuration + suffix }.sorted()
-        for folder in ordered {
-            let base = products.appendingPathComponent(folder)
-            let bundles = ((try? manager.contentsOfDirectory(atPath: base.path)) ?? []).filter { $0.hasSuffix(".app") }
-            if bundles.contains(scheme + ".app") { return base.appendingPathComponent(scheme + ".app").path }
-            let newest = bundles.map { base.appendingPathComponent($0) }.max { modified($0) < modified($1) }
-            if let newest { return newest.path }
-        }
-        throw ToolFailure(
-            "no_app_product", "\(scheme) built but left no .app under \(products.path)",
-            hint: "pass a scheme that builds an iOS application, not a framework or test bundle")
-    }
-
-    private func modified(_ url: URL) -> Date {
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
     }
 }

@@ -9,9 +9,19 @@ swift build -c release --product simrex
 binary="$(swift build -c release --show-bin-path)/simrex"
 
 mkdir -p "$prefix/bin"
-install -m 755 "$binary" "$prefix/bin/simrex"
-strip -x "$prefix/bin/simrex" 2>/dev/null || true
-codesign --force --sign - "$prefix/bin/simrex" 2>/dev/null || true
+stage="$(mktemp -d "$prefix/bin/.simrex.XXXXXX")"
+trap 'rm -f "$stage/simrex"; rmdir "$stage"' EXIT
+install -m 755 "$binary" "$stage/simrex"
+strip -x "$stage/simrex"
+identity="${SIMREX_SIGN_IDENTITY:--}"
+if [ "$identity" = - ]; then
+  codesign --force --sign - "$stage/simrex"
+else
+  codesign --force --options runtime --timestamp --sign "$identity" "$stage/simrex"
+fi
+codesign --verify --strict "$stage/simrex"
+"$stage/simrex" --version >/dev/null
+mv -f "$stage/simrex" "$prefix/bin/simrex"
 
 echo "Installed $prefix/bin/simrex ($("$prefix/bin/simrex" --version))"
 case ":$PATH:" in

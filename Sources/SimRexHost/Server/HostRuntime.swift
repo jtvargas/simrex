@@ -31,19 +31,21 @@ public final class HostRuntime: Sendable {
         let names = engines.map(\.name)
         let roster = EngineRoster(names: names)
         let readiness = EngineReadiness(names: names)
-        let lanes = ToolLanes()
+        let ingress = HostIngress(options)
         let supervisor = EngineSupervisor(engines: engines, roster: roster, readiness: readiness, events: hub,
                                           startLimit: options.engineStart, stopLimit: options.engineStop)
         let loop = HostLoop(HostLoop.Parts(
             record: context.record, lifecycle: lifecycle, hub: hub, options: options, table: MethodTable(engines: engines), roster: roster,
-            readiness: readiness, lanes: lanes, reporter: StatusReporter(engines: engines, roster: roster, limit: options.engineStatus),
+            readiness: readiness, ingress: ingress, reporter: StatusReporter(engines: engines, roster: roster, limit: options.engineStatus),
             clientObservers: engines.compactMap { $0 as? any ClientObserving }, post: post))
         hub.observe { event in
             guard event.name == EventName.engine else { return }
             roster.record(event.data)
             post(.engineChanged)
         }
-        let listener = SocketListener(descriptor: endpoint.listening) { post(.accepted($0)) }
+        let listener = SocketListener(descriptor: endpoint.listening) { descriptor in
+            if let connection = ingress.accept(descriptor) { post(.accepted(connection)) }
+        }
         let signalWatch = options.watchesSignals ? SignalWatch { post(.stop(.signal)) } : nil
         let bootWatch = BootWatch.start(udid: udid, lifecycle: lifecycle, every: options.bootPoll, misses: options.bootMisses) {
             post(.stop(.simulatorShutdown))
@@ -60,7 +62,6 @@ public final class HostRuntime: Sendable {
         bootWatch.cancel()
         startup.cancel()
         await loop.windDown()
-        lanes.close()
         readiness.release()
         await supervisor.stopAll()
         endpoint.release()
@@ -68,7 +69,7 @@ public final class HostRuntime: Sendable {
         intake.finish()
         signalWatch?.cancel()
         if reason == .idle {
-            await lifecycle.retire(udid: udid, policy: await loop.policy, deadline: .after(options.retirement))
+            await lifecycle.retire(udid: udid, policy: await loop.policy, generation: await loop.retirementGeneration, deadline: .after(options.retirement))
         }
         await loop.finishRefill(cancelling: reason == .signal)
     }

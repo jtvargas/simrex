@@ -8,6 +8,15 @@ struct OutputOptions: ParsableArguments {
     func show(_ result: JSONValue, text: (JSONValue) -> String) {
         print(json ? result.pretty : text(result))
     }
+
+    func finish(_ result: JSONValue, tool: String, text: (JSONValue) -> String) throws {
+        if let failure = ToolOutcome.failure(tool, in: result) {
+            show(result.merging(["error": failure.json]), text: text)
+            throw ExitCode.failure
+        }
+        show(result, text: text)
+        if tool == "ui_wait", result["found"] == false || result["quiet"] == false { throw ExitCode.failure }
+    }
 }
 
 struct ReasonOption: ParsableArguments {
@@ -48,7 +57,6 @@ protocol ToolCommand: AsyncParsableCommand, SimScoped {
     var interruption: Interrupt.Reaction? { get }
     func request() throws -> ToolRequest
     func text(_ result: JSONValue) -> String
-    func succeeded(_ result: JSONValue) -> Bool
 }
 
 extension ToolCommand {
@@ -58,16 +66,20 @@ extension ToolCommand {
 
     var hintSim: String? { (try? request())?.arguments["sim"].stringValue }
 
-    func succeeded(_ result: JSONValue) -> Bool { true }
-
     func run() async throws {
         let request = try request()
         if let interruption { Interrupt.arm(interruption) }
-        let result = try await Ticker.during(output.json ? nil : waiting ?? Waiting.label(for: request.arguments["sim"].stringValue)) {
-            try await Composition.withClient { try await $0.tools.call(request.tool, arguments: request.arguments, reason: request.reason) }
+        try await request.perform(output, waiting: waiting, text: text)
+    }
+}
+
+extension ToolRequest {
+    func perform(_ output: OutputOptions, waiting: String? = nil, text: (JSONValue) -> String) async throws {
+        let notes = !output.json && tool == "app_build_run" ? [EventName.note] : []
+        let result = try await Ticker.during(output.json ? nil : waiting ?? Waiting.label(for: arguments["sim"].stringValue)) {
+            try await Composition.withClient(subscribe: notes) { try await $0.tools.call(tool, arguments: arguments, reason: reason) }
         }
-        output.show(result, text: text)
-        if !succeeded(result) { throw ExitCode.failure }
+        try output.finish(result, tool: tool, text: text)
     }
 }
 

@@ -83,7 +83,7 @@ struct AutomationEngine: HostEngine {
 extension AutomationEngine: FrontmostReporting {
     func frontmostApp(deadline: Deadline) async -> FrontmostApp {
         do {
-            let tree = try await ladder.run(deadline) { backend in try await backend.tree(TreeQuery(), deadline: deadline) }
+            let tree = try await ladder.run(deadline, .read) { backend in try await backend.tree(TreeQuery(), deadline: deadline) }
             guard let pid = try AccessibilityDocument.parse(tree).application?.pid else { return .none }
             return .app(pid: pid)
         } catch let failure as ToolFailure {

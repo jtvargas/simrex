@@ -58,6 +58,7 @@ final class GRPCBackend: AutomationBackend {
     func tree(_ query: TreeQuery, deadline: Deadline) async throws -> Data {
         var request = Idb_AccessibilityInfoRequest()
         request.format = .complete
+        if !query.deep { request.keys = TreeQuery.keys }
         request.filter = query.interactableOnly ? .interactable : .all
         if let match = query.match, !match.isEmpty {
             request.match = match
@@ -164,6 +165,7 @@ final class GRPCBackend: AutomationBackend {
     }
 
     private func call<T>(_ operation: String, _ deadline: Deadline, _ body: (CallOptions) async throws -> T) async throws -> T {
+        try Task.checkCancellation()
         var options = CallOptions.defaults
         options.timeout = deadline.remaining
         do { return try await body(options) } catch { throw Self.translate(error, operation) }
@@ -173,10 +175,10 @@ final class GRPCBackend: AutomationBackend {
         switch error {
         case let error as RPCError:
             switch error.code {
-            case .unavailable: BackendFault.transport(error.message)
+            case .cancelled where Task.isCancelled: CancellationError()
+            case .unavailable, .cancelled: BackendFault.transport(error.message)
             case .unimplemented: BackendFault.unimplemented(error.message)
             case .deadlineExceeded: SimRexError.timedOut("idb_companion \(operation)")
-            case .cancelled: CancellationError()
             case .invalidArgument: AutomationFailure.invalid(error.message, hint: AutomationFailure.describeHint)
             default: AutomationFailure.companion(error.message)
             }

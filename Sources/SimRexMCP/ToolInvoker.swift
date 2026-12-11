@@ -49,6 +49,8 @@ struct ToolInvoker: Sendable {
 
     private func completed(_ value: JSONValue, name: String, properties: [String: JSONValue]) throws -> JSONValue {
         var structured = value.objectValue ?? (value.isNull ? [:] : ["result": value])
+        let failure = ToolOutcome.failure(name, in: value)
+        if let failure { structured["error"] = failure.json }
         var content: [JSONValue] = []
         if let image = structured["image"], let data = image["data"].stringValue, let mime = image["mime"].stringValue {
             structured["image"] = nil
@@ -60,7 +62,7 @@ struct ToolInvoker: Sendable {
                               hint: narrowingHint(name: name, properties: properties))
         }
         content.append(["type": "text", "text": .string(text)])
-        return ["resultType": "complete", "content": .array(content), "isError": false]
+        return ["resultType": "complete", "content": .array(content), "isError": .bool(failure != nil)]
     }
 
     private func narrowingHint(name: String, properties: [String: JSONValue]) -> String {
@@ -69,9 +71,7 @@ struct ToolInvoker: Sendable {
         return "call \(name) again with a smaller \(available.joined(separator: " or "))"
     }
 
-    private func failed(_ failure: ToolFailure) -> JSONValue {
-        var error: JSONValue = ["code": .string(failure.code), "message": .string(failure.message), "retryable": .bool(failure.retryable)]
-        if let hint = failure.hint { error["hint"] = .string(hint) }
-        return ["resultType": "complete", "content": [["type": "text", "text": .string(JSONValue.object(["error": error]).serialized)]], "isError": true]
+    func failed(_ failure: ToolFailure) -> JSONValue {
+        return ["resultType": "complete", "content": [["type": "text", "text": .string(JSONValue.object(["error": failure.json]).serialized)]], "isError": true]
     }
 }

@@ -70,6 +70,7 @@ extension Fleet {
             "home": ["path": .string(home.root.path), "device_set": .string(home.deviceSet.path), "free_bytes": free.map { JSONValue($0) } ?? .null],
             "sims": JSONValue(records.filter { $0.phase != .spare }.count),
             "spares": .array(spares),
+            "spare_limit": JSONValue(spareLimit),
             "problems": JSONValue(problems),
         ]
     }

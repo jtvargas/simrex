@@ -26,10 +26,10 @@ struct WaitTool: UITool {
         let patience = Deadline.after(call.deadline.allowance(for: .milliseconds(params.timeoutMs ?? Self.defaultTimeout)))
         let started = ContinuousClock.now
         guard let marker = try Selector(id: params.id, label: params.label, value: params.value).marker() else {
-            let settled = try await driver.ladder.run(call.deadline) { await driver.settle(after: nil, acted: false, timeout: patience.remaining, on: $0) }
+            let settled = try await driver.ladder.run(call.deadline, .read) { await driver.settle(after: nil, acted: false, timeout: patience.remaining, on: $0) }
             return ["quiet": .bool(settled == .quiet), "settled": .string(settled.rawValue), "waited_ms": JSONValue(started.duration(to: .now).milliseconds)]
         }
-        let outcome = try await driver.ladder.run(call.deadline) {
+        let outcome = try await driver.ladder.run(call.deadline, .read) {
             try await driver.awaitElement(marker, timeout: patience.remaining, on: $0, deadline: call.deadline)
         }
         let waited = JSONValue(started.duration(to: .now).milliseconds)

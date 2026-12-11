@@ -20,7 +20,7 @@ simrex call <tool> key=value … --json
 ## Results and failures
 
 - Success: the result as JSON on standard output, exit status 0.
-- Failure: a plain message and a `hint:` or `next:` line, exit status 1. It is not JSON, even with `--json`, and the error code is not printed: recognise the failure by its message. Hints name commands instead of tools (`simrex up demo` for `sim_up`).
+- Failure: exit status 1. With `--json`, look for `error.code`, `error.message`, `error.hint` and `error.retryable`; failed checks can also include the original result. `ui_wait` timeout returns `found: false` or `quiet: false`.
 - Wrong usage: exit status 2 with the command's usage line.
 
 ```sh
@@ -34,14 +34,17 @@ fi
 ## A whole session
 
 ```sh
-simrex call sim_up name=demo --json                      # keep .sim and .log_cursor
-simrex call pane_open sim=demo --json
-simrex call app_build_run sim=demo scheme=MyApp directory="$PWD" --json
-simrex call ui_describe sim=demo --json
-simrex call ui_tap sim=demo id=login.button reason="open sign in" --json
-simrex call ui_wait sim=demo label=Email --json
-simrex call logs_query sim=demo cursor="$CURSOR" --json  # then use .next_cursor
-simrex call sim_down sim=demo --json
+session=$(simrex call sim_up --json) || exit 1
+sim=$(jq -er '.sim' <<<"$session") || exit 1
+generation=$(jq -er 'select(.acquired) | .generation' <<<"$session") || exit 1
+cursor=$(jq -r .log_cursor <<<"$session")
+simrex call pane_open sim="$sim" --json                 # in Rex only
+simrex call app_build_run sim="$sim" scheme=MyApp directory="$PWD" --json
+simrex call ui_describe sim="$sim" --json
+simrex call ui_tap sim="$sim" id=login.button reason="open sign in" --json
+simrex call ui_wait sim="$sim" label=Email --json
+simrex call logs_query sim="$sim" cursor="$cursor" --json
+simrex call sim_down sim="$sim" generation="$generation" --json
 ```
 
 ## Screenshots

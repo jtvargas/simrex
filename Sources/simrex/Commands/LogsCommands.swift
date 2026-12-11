@@ -17,8 +17,8 @@ struct LogsCommand: AsyncParsableCommand, SimScoped {
         commandName: "logs",
         abstract: "Read a simulator's log lines: those of the apps launched through SimRex, or of every process when none was launched or --all is given.")
 
-    @Argument(help: "Simulator name or UDID.")
-    var sim: String
+    @Argument(help: "Simulator name or UDID. Omit to follow this project's logs.")
+    var sim: String?
 
     @Flag(help: "Keep printing new lines until interrupted.")
     var follow = false
@@ -44,13 +44,15 @@ struct LogsCommand: AsyncParsableCommand, SimScoped {
     @OptionGroup var output: OutputOptions
 
     func run() async throws {
+        let sim = try await ProjectTarget.resolve(self.sim)
         let named: JSONValue? = all ? .array([]) : process.isEmpty ? nil : JSONValue(process)
         let filters = JSONValue.fields([
             "sim": .string(sim), "level": level.map { .string($0.rawValue) }, "process": named,
             "contains": contains.map(JSONValue.string),
         ])
         let first = filters.merging(.fields(["since_ms": sinceMs.map { JSONValue($0) }, "limit": limit.map { JSONValue($0) }]))
-        let (sim, follow, output) = (sim, follow, output)
+        let follow = self.follow || (self.sim == nil && !output.json && isatty(STDOUT_FILENO) == 1)
+        let output = self.output
         try await Composition.withClient { client in
             var page = try await Ticker.during(output.json ? nil : Waiting.label(for: sim)) {
                 try await client.tools.call("logs_query", arguments: first, reason: nil)

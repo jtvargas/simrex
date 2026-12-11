@@ -15,10 +15,10 @@ Every tool, its arguments and the fields of its result that matter. Results may 
 ## Simulator
 
 ### sim_list
-No arguments. Returns `sims`: each with `sim`, `name`, `device`, `os`, `state` (`booted`, `shutdown`, `missing`), `policy`, `idle_minutes`, `last_used`, `size_bytes`. `problems` appears when a record is damaged.
+`spares` includes spare simulators; `sizes` measures disk use. Returns `sims` with `sim`, `name`, `project`, `device`, `os`, `state`, `policy`, `idle_minutes`, `last_used` and cached `size_bytes` when available. `problems` appears when a record is damaged.
 
 ### sim_up
-Starts a slim simulator, or boots and returns the one that already has this name.
+Omit `name` and `project` for isolation. A name or absolute project path requests reuse. Save `acquired` and `generation` for cleanup.
 
 | Argument | Meaning |
 |---|---|
@@ -36,7 +36,7 @@ Returns `sim`, `name`, `log_cursor`, `state`, `source` (`spare`, `cold`, `existi
 `sim*`. Returns `state` (`running`, `starting`, `degraded`), `clients`, `log_cursor`, `idle_minutes`, and `engines`: for each of `apps`, `automation`, `display`, `logs`, `services` its `state`, `rung` and details. `display.screen` is the size in points.
 
 ### sim_down
-`sim*`, `policy` (`delete` or `keep`; default: the simulator's own). Returns `already` (true when it was already gone), `policy`, `freed_bytes`, `leftovers` (empty when clean).
+`sim*`, `generation`, `policy` (`delete` or `keep`; default: the simulator's own). For automatic cleanup pass the exact UDID and generation from an acquired session. Returns `already`, `policy`, `freed_bytes`, `leftovers` (empty when clean).
 
 ## App
 
@@ -57,7 +57,7 @@ Returns `bundle_id`, `pid`, `build_ms`. A failed build returns up to 20 compiler
 `sim*`, `path*` (a `.app` built for the simulator). Returns `bundle_id` and `suggested_features`: services its entitlements need. Pass those to `services_require`.
 
 ### app_launch
-`sim*`, `bundle_id*`, `args` (array), `env` (object), `relaunch` (boolean), `reason`. Returns `pid`, `log_focus`, `settled`. If the app was already running the result has `already: true` and a `note`, and `args`/`env` were not applied: pass `relaunch: true` to apply them. The launched app becomes the default subject of `logs_query`.
+`sim*`, `bundle_id*`, `args` (array), `env` (object), `relaunch` (boolean), `reason`. Returns `pid`, `log_focus`, `readiness` and `settled`. As with `app_build_run`, only `ready` confirms foreground. `already: true` means `args`/`env` were not applied; use `relaunch: true` for a deliberate restart.
 
 ### app_terminate
 `sim*`, `bundle_id*`. Succeeds if it is not running (`already: true`).

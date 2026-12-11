@@ -29,16 +29,10 @@ struct SimShape: ParsableArguments {
 }
 
 enum FreshName {
-    static func make() -> String { "sim-" + UUID().uuidString.prefix(6).lowercased() }
+    static func make() -> String { "sim-" + String(UInt64.random(in: .min ... .max), radix: 36) }
 }
 
 struct UpCommand: AsyncParsableCommand {
-    private enum Outcome {
-        case started(JSONValue)
-        case kept(running: Bool)
-        case unwanted
-    }
-
     static let configuration = CommandConfiguration(commandName: "up", abstract: "Start a slim simulator, or boot the one that already has this name.")
 
     @Argument(help: "Name to give it; an existing simulator of that name is reused.")
@@ -52,39 +46,32 @@ struct UpCommand: AsyncParsableCommand {
     @OptionGroup var output: OutputOptions
 
     func run() async throws {
-        let name = name ?? FreshName.make()
-        let arguments = shape.arguments(name: name).merging(.fields(["idle_minutes": idleMinutes.map { JSONValue($0) }]))
-        let outcome = try await Ticker.during(output.json ? nil : "starting \(name)") {
-            try await Composition.withClient { client -> Outcome in
-                let existed = (try? await client.fleet.resolve(name)) != nil
-                Interrupt.arm(.finish(
-                    notice: existed
-                        ? "interrupted · \(name) existed before this command and is kept; letting it finish starting (Ctrl-C again stops now)"
-                        : "interrupted · removing \(name), which this command started (Ctrl-C again stops now and leaves it)",
-                    stopped: ["stopped · \(name) may be left half started", Next.line("simrex down \(name)")].joined(separator: "\n")))
-                var running = true
-                do {
-                    let result = try await client.tools.call("sim_up", arguments: arguments, reason: nil)
-                    guard Interrupt.received else { return .started(result) }
-                } catch where Interrupt.received {
-                    running = false
-                }
-                return existed ? .kept(running: running) : .unwanted
-            }
+        let project = try ProjectTarget.discover().root.path
+        let arguments = shape.arguments(name: name ?? FreshName.make()).merging(.fields(["idle_minutes": idleMinutes.map { JSONValue($0) }, "project": .string(project)]))
+        Interrupt.arm(.finish(notice: "interrupted · waiting to remove only a newly acquired simulator",
+                              stopped: "stopped · check simrex list for unfinished starts"))
+        let result = try await Ticker.during(output.json ? nil : "starting \(name ?? "simulator")") {
+            try await Composition.withClient { try await $0.tools.call("sim_up", arguments: arguments, reason: nil) }
         }
-        switch outcome {
-        case .started(let result):
-            output.show(result, text: UpFormat.text)
-        case .kept(let running):
-            StandardError.line([running ? "\(name) is running" : "\(name) did not finish starting", Next.line("simrex status \(name)")].joined(separator: "\n"))
-            throw ExitCode(Interrupt.exitCode)
-        case .unwanted:
-            let removed = try await Ticker.during(output.json ? nil : "removing \(name)") {
-                try await Composition.withClient { try await $0.tools.call("sim_down", arguments: ["sim": .string(name), "policy": "delete"], reason: nil) }
+        if Interrupt.received {
+            if !shape.keep, let removed = try await Self.cleanup(result) {
+                StandardError.line(DownFormat.text(removed, sim: result["name"].stringValue ?? "simulator"))
+            } else {
+                StandardError.line("kept \(result["name"].stringValue ?? "the simulator")")
             }
-            StandardError.line(DownFormat.text(removed, sim: name))
             throw ExitCode(Interrupt.exitCode)
         }
+        try output.finish(result, tool: "sim_up", text: UpFormat.text)
+    }
+
+    static func cleanup(_ result: JSONValue) async throws -> JSONValue? {
+        guard result["acquired"] == true, let udid = result["sim"].stringValue, let generation = result["generation"].stringValue else { return nil }
+        return try await Task.detached {
+            let args: JSONValue = ["sim": .string(udid), "generation": .string(generation), "policy": "delete"]
+            let removed = try await Composition.withClient { try await $0.tools.call("sim_down", arguments: args, reason: nil) }
+            if let failure = ToolOutcome.failure("sim_down", in: removed) { throw failure }
+            return removed
+        }.value
     }
 }
 
@@ -106,6 +93,9 @@ struct DownCommand: ToolCommand {
 
     @Flag var choice: Choice?
 
+    @Option(help: "Require the generation from up --json; use the exact simulator UDID.")
+    var generation: String?
+
     @OptionGroup var output: OutputOptions
 
     var waiting: String? { "stopping \(sim)" }
@@ -115,7 +105,7 @@ struct DownCommand: ToolCommand {
     }
 
     func request() -> ToolRequest {
-        ToolRequest("sim_down", .fields(["sim": .string(sim), "policy": choice.map { .string($0.rawValue) }]))
+        ToolRequest("sim_down", .fields(["sim": .string(sim), "policy": choice.map { .string($0.rawValue) }, "generation": generation.map(JSONValue.string)]))
     }
 
     func text(_ result: JSONValue) -> String { DownFormat.text(result, sim: sim) }
@@ -127,6 +117,9 @@ struct ListCommand: AsyncParsableCommand {
     @Flag(help: "Include the warm spare.")
     var all = false
 
+    @Flag(help: "Measure disk use instead of showing cached sizes.")
+    var sizes = false
+
     @Flag(help: "Print the JSON array of items the Rex picker shows.")
     var rex = false
 
@@ -136,7 +129,7 @@ struct ListCommand: AsyncParsableCommand {
         let (includeSpares, picker) = (all, rex)
         let listing = try await Composition.withClient { client -> JSONValue in
             guard !picker else { return ["sims": .array(RecordRows.running(try await client.fleet.list(includeSpares: false), hosts: client.hosts))] }
-            return try await client.tools.call("sim_list", arguments: includeSpares ? ["spares": true] : .emptyObject, reason: nil)
+            return try await client.tools.call("sim_list", arguments: ["spares": .bool(includeSpares), "sizes": .bool(sizes)], reason: nil)
         }
         if rex {
             print(RexPickFormat.items(listing, freshName: FreshName.make()).serialized)

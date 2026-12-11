@@ -26,13 +26,15 @@ final class FrameChannel: Sendable {
 
     private let descriptor: Int32
     private let wiring: Mutex<Wiring>
-    private let assembler = Mutex(FrameAssembler())
+    private let assembler: Mutex<FrameAssembler>
     private let refusal: Data?
-    private let onFrame: @Sendable (WireFrame) -> Void
+    private let onFrame: @Sendable (WireFrame, Int) -> Data?
     private let onClose: @Sendable (String) -> Void
 
-    init(descriptor: Int32, refusal: Data? = nil, onFrame: @escaping @Sendable (WireFrame) -> Void, onClose: @escaping @Sendable (String) -> Void) {
+    init(descriptor: Int32, ingress: HostIngress? = nil, refusal: Data? = nil,
+         onFrame: @escaping @Sendable (WireFrame, Int) -> Data?, onClose: @escaping @Sendable (String) -> Void) {
         let queue = DispatchQueue(label: "simrex.host.channel")
+        assembler = Mutex(FrameAssembler(ingress: ingress))
         self.descriptor = descriptor
         self.refusal = refusal
         self.onFrame = onFrame
@@ -61,6 +63,10 @@ final class FrameChannel: Sendable {
             if let reason = wiring.closeReason { return reason }
             let backlog = wiring.pending.count - wiring.sent
             guard backlog == 0 || backlog + line.count <= backlogLimit else { return "the peer fell behind with \(backlog) bytes unread" }
+            if wiring.sent >= Self.retainedCapacity, wiring.sent >= backlog {
+                wiring.pending.removeSubrange(0..<wiring.sent)
+                wiring.sent = 0
+            }
             wiring.pending.append(line)
             guard !wiring.writerActive else { return nil }
             switch flush(&wiring) {
@@ -90,19 +96,26 @@ final class FrameChannel: Sendable {
     }
 
     private func drainInbound() {
-        var frames: [WireFrame] = []
         var ending: String?
-        var unreadable = false
+        var rejection: Data?
         assembler.withLock { assembler in
             withUnsafeTemporaryAllocation(byteCount: Self.readChunk, alignment: 1) { scratch in
                 for _ in 0..<Self.readsPerWake {
                     let count = read(descriptor, scratch.baseAddress, scratch.count)
                     if count > 0 {
                         do {
-                            try assembler.feed(UnsafeRawBufferPointer(rebasing: scratch[..<count])) { frames.append(try WireFrame.parse($0)) }
+                            try assembler.feed(UnsafeRawBufferPointer(rebasing: scratch[..<count])) { line in
+                                if let reply = onFrame(try WireFrame.parse(line), line.count) {
+                                    send(reply, backlogLimit: HostWire.replyBacklog)
+                                }
+                            }
+                        } catch let failure as ToolFailure {
+                            ending = failure.message
+                            rejection = ResponseLine.encode(.failure(failure), request: HostWire.handshakeRequest, revision: 0)
+                            return
                         } catch {
                             ending = "the peer sent a frame that is not valid"
-                            unreadable = true
+                            rejection = refusal
                             return
                         }
                     } else if count == 0 {
@@ -115,8 +128,7 @@ final class FrameChannel: Sendable {
                 }
             }
         }
-        for frame in frames { onFrame(frame) }
-        if unreadable, let refusal { send(refusal, backlogLimit: HostWire.replyBacklog) }
+        if let rejection { send(rejection, backlogLimit: HostWire.replyBacklog) }
         if let ending { close(reason: ending) }
     }
 
@@ -160,6 +172,7 @@ final class FrameChannel: Sendable {
             return wiring.openSources == 0 ? wiring.closeReason : nil
         }
         guard let reason else { return }
+        assembler.withLock { $0.discard() }
         Darwin.close(descriptor)
         onClose(reason)
     }

@@ -24,12 +24,12 @@ The skill works with the MCP tools and, when no MCP server is registered, with t
 
 ## What the agent does
 
-1. **`sim_up`** starts a slim simulator and returns a handle and a log cursor.
+1. **`sim_up {}`** starts an isolated simulator. Keep `sim`, `generation`, `acquired` and `log_cursor`. Only pass a name or project to intentionally reuse a session.
 2. **`ui_describe`** returns the accessibility tree: every element with its label, identifier, value and frame. The agent reads this instead of guessing from pixels.
 3. **`ui_tap`** by `id` or `label`, **`ui_type`**, **`ui_swipe`**. Each returns once the screen has settled. **`ui_wait`** waits for an element instead of sleeping.
 4. **`services_require ["push", "storekit"]`** starts the background services a test needs. A slim simulator has them off.
 5. **`logs_query`** with the cursor returns only the lines since the last call, bounded in size, with a new cursor.
-6. **`sim_down`** deletes the simulator and returns the audit of what was removed.
+6. **`sim_down`** with the exact `sim` and `generation` cleans up an acquired session. Never remove a reused session without permission. Check `leftovers`.
 
 <img src="media/agent.png" width="797" alt="The output of simrex ui demo describe beside the simulator screen it describes.">
 
@@ -57,7 +57,7 @@ The skill works with the MCP tools and, when no MCP server is registered, with t
 
 ## The agent and the pane
 
-When the agent runs inside Rex, `pane_open` shows its simulator beside its own pane without taking focus. The person can touch the same simulator at the same time: touch input has its own queue and never waits behind a tool.
+In Rex, `pane_open` shows the simulator without taking focus. Human gestures have priority. On `human_control`, wait for the user and inspect again. On `outcome_unknown`, read back the screen or app state before deciding what to do; do not automatically repeat the action.
 
 ## Protocol
 

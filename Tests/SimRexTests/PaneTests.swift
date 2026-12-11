@@ -53,6 +53,16 @@ import Testing
         #expect(decodeByteByByte(String(decoding: bytes, as: UTF8.self)) == expected)
     }
 
+    @Test func splitGraphicsRepliesNeverBecomeShortcutsOrTypedText() {
+        let end = Self.escape + "\\"
+        let id = ScreenStage.kittyQueryID
+        let replies = "\(Self.escape)_Gi=\(id);OK\(end)\(Self.escape)_Gp=1,i=\(id);EINVAL:bad data\(end)"
+        let unrelated = "\(Self.escape)_Gi=7;quit\(end)\(Self.escape)_other\(end)"
+        #expect(decodeByteByByte("v" + replies + unrelated + "q") == [
+            .key(.character("v")), .kittySupported(true), .kittySupported(false), .key(.character("q")),
+        ])
+    }
+
     @Test func arrowsEditingAndControlKeys() {
         let bytes = "\(Self.escape)[A\(Self.escape)[B\(Self.escape)[C\(Self.escape)[D\(Self.escape)[H\(Self.escape)[F\(Self.escape)[3~"
             + "\(Self.escape)OA\(Self.escape)[1;5C\u{01}\u{07}\u{03}\r\t\u{7F}x é"
@@ -100,6 +110,79 @@ import Testing
     }
 }
 
+@Suite struct PaneTargetTests {
+    private let id = "33E7C26D-E71A-4F3D-9194-972223027349"
+
+    @Test func attachingToALiveRunDoesNotReacquireIt() throws {
+        let options = PaneOptions(sim: id, up: ["name": "Sample", "project": "/elsewhere"])
+        let live: JSONValue = ["name": "Sample", "sim": .string(id), "state": "booted", "phase": "leased", "project": "/app"]
+        let target = try PaneTarget(options, listing: ["sims": [live]])
+        #expect(target == .attach(live))
+    }
+
+    @Test func aStoppedTargetIsResumedByIdentityAndNeverReplacedByName() throws {
+        let options = PaneOptions(sim: id, up: ["name": "Sample", "project": "/elsewhere"])
+        let stopped: JSONValue = ["name": "Sample", "sim": .string(id), "state": "shutdown", "phase": "kept", "project": "/app"]
+        let target = try PaneTarget(options, listing: ["sims": [stopped]])
+        #expect(target == .start(["name": .string(id), "project": "/app"]))
+        #expect(throws: ToolFailure.self) {
+            try PaneTarget(options, listing: ["sims": [["name": "Sample", "sim": "different", "state": "booted", "phase": "leased"]]])
+        }
+    }
+}
+
+@Suite struct PaneTypingTests {
+    @Test func onlyTheMostRecentTapCanSwitchModes() throws {
+        var typing = PaneTyping()
+        typing.beginTap()
+        let previous = try #require(typing.tap)
+        typing.beginTap()
+        let current = try #require(typing.tap)
+        typing.confirm(true, after: previous)
+        #expect(!typing.active)
+        typing.confirm(true, after: current)
+        #expect(typing.active)
+        typing.beginTap()
+        let next = try #require(typing.tap)
+        typing.confirm(nil, after: next)
+        #expect(!typing.active)
+    }
+
+    @Test func earlyInputWaitsForTheRightFieldAndExitAlwaysWorks() throws {
+        var typing = PaneTyping()
+        typing.beginTap()
+        let first = try #require(typing.tap)
+        _ = typing.deferWhileFocusing(.paste("first field"))
+        typing.beginTap()
+        let second = try #require(typing.tap)
+        _ = typing.deferWhileFocusing(.key(.character("q")))
+        _ = typing.deferWhileFocusing(.paste("second field"))
+        let deferredExit = typing.deferWhileFocusing(.key(.control("g")))
+        #expect(!deferredExit)
+        #expect(typing.confirm(true, after: first).isEmpty)
+        #expect(typing.confirm(true, after: second) == [.key(.character("q")), .paste("second field")])
+        #expect(!typing.hasInput)
+    }
+
+    @Test func manualExitAndShortcutInputCancelLateFocus() throws {
+        var typing = PaneTyping()
+        typing.beginTap()
+        let first = try #require(typing.tap)
+        typing.setManual(false)
+        typing.confirm(true, after: first)
+        #expect(!typing.active)
+        typing.beginTap()
+        let second = try #require(typing.tap)
+        typing.cancelTap()
+        typing.confirm(true, after: second)
+        #expect(!typing.active)
+        typing.setManual(true)
+        typing.beginTap()
+        typing.confirm(false, after: second)
+        #expect(typing.active)
+    }
+}
+
 @Suite struct PaneServicesBoardTests {
     private func report(_ states: [(String, String)]) -> JSONValue {
         [
@@ -118,6 +201,22 @@ import Testing
 
     private func row(_ board: ServicesBoard, _ id: String) -> ServicesBoard.Row? {
         board.rows.first { $0.id == .category(id) }
+    }
+
+    @Test func enabledIsNotNecessarilyLoadedOrRunning() {
+        var board = loaded()
+        _ = board.toggleExpansion()
+        board.show(daemons: [
+            "detail": "daemons", "rows": [
+                ["label": "disabled", "state": "off", "loaded": false, "categories": ["store"]],
+                ["label": "waiting", "state": "on", "loaded": false, "categories": ["store"]],
+                ["label": "idle", "state": "on", "loaded": true, "running": false, "categories": ["store"]],
+                ["label": "busy", "state": "on", "loaded": true, "pid": 42, "categories": ["store"]],
+                ["label": "restart", "state": "on", "loaded": false, "needs_reboot": true, "categories": ["store"]],
+            ],
+        ])
+        let states = board.rows.filter(\.isDaemon).map(ServicesRenderer.stateText)
+        #expect(states == ["disabled", "not loaded", "loaded", "running", "restart needed"])
     }
 
     @Test func aToggleShowsPendingAtOnceAndNamesTheCall() {

@@ -124,6 +124,62 @@ private let modernMeta = #""_meta":{"io.modelcontextprotocol/protocolVersion":"2
         #expect(replies.first.map { body($0["result"]) } == ["tool": "logs_query"])
     }
 
+    @Test(arguments: [true, false])
+    func cancellationReachesWorkWithStalledOrLostOutput(readerLost: Bool) async throws {
+        let input = Pipe()
+        let output = Pipe()
+        let (events, feed) = AsyncStream.makeStream(of: String.self)
+        let server = MCPServer(dispatcher: FakeDispatcher { _, _, _ in
+            feed.yield("running")
+            do {
+                try await Task.sleep(for: .seconds(30))
+                return .emptyObject
+            } catch is CancellationError {
+                feed.yield("cancelled")
+                throw CancellationError()
+            }
+        }, input: input.fileHandleForReading, output: output.fileHandleForWriting, instructions: String(repeating: "x", count: 1 << 20))
+        let task = Task {
+            await server.run()
+            feed.yield("stopped")
+        }
+        defer {
+            task.cancel()
+            feed.finish()
+        }
+        func nextEvent() async throws -> String? {
+            try await within(.seconds(2)) {
+                var iterator = events.makeAsyncIterator()
+                return await iterator.next()
+            }
+        }
+        try input.fileHandleForWriting.write(contentsOf: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ui_wait","arguments":{"sim":"A"}}}"#.utf8) + Data([10]))
+        let started = try await nextEvent()
+        #expect(started == "running")
+        if readerLost {
+            try output.fileHandleForReading.close()
+        } else {
+            let requests = [
+                #"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#,
+                #"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+                #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
+            ]
+            try input.fileHandleForWriting.write(contentsOf: Data((requests.joined(separator: "\n") + "\n").utf8))
+        }
+        let first = try await nextEvent()
+        if !readerLost {
+            #expect(first == "cancelled")
+            let results = Task.detached { output.fileHandleForReading.readDataToEndOfFile() }
+            try input.fileHandleForWriting.close()
+            await task.value
+            try output.fileHandleForWriting.close()
+            let replies = try await results.value.split(separator: 10).map { try JSONValue.parse(Data($0)) }
+            #expect(replies.map { $0["id"] } == [2, 3])
+        }
+        let second = try await nextEvent()
+        #expect([first, second].compactMap { $0 }.sorted() == ["cancelled", "stopped"])
+    }
+
     @Test func revisionThatRequiresBatchesIsNegotiatedDown() async throws {
         let replies = try await exchange([
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}"#,

@@ -60,10 +60,11 @@ enum HostFailure {
         ToolFailure("cancelled", "\(method) was cancelled by its client")
     }
 
-    static func busy(_ method: String, inFlight: Int) -> ToolFailure {
-        ToolFailure("busy", "\(method) was refused: this client already has \(inFlight) requests waiting for a reply",
-                    hint: "read the replies to the earlier requests, then call \(method) again", retryable: true)
-    }
+    static let busy = ToolFailure("busy", "the simulator host or this client has reached its pending request or byte limit",
+                                  hint: "wait for earlier calls to finish or cancel them, then retry with fewer parallel calls or smaller arguments", retryable: true)
+
+    static let humanControl = ToolFailure("human_control", "a person is using the simulator in a pane",
+                                          hint: "wait for the gesture to finish, then call ui_describe before acting again", retryable: true)
 
     static func homeTooLong(_ socket: URL, allowed: Int) -> ToolFailure {
         ToolFailure("invalid", "SIMREX_HOME is too long: a host socket would be \(socket.path.utf8.count) bytes (\(socket.path)) and macOS allows \(allowed)",

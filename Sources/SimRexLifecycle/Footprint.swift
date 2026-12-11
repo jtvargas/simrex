@@ -116,7 +116,6 @@ struct MisdecodedTwin: Sendable {
 struct Sweeper: Sendable {
     let home: Home
     let layout: HostLayout
-    let ledger: Ledger
 
     func targets(for record: SimRecord) -> [String] {
         let recordFile = home.record(record.udid).path
@@ -128,7 +127,7 @@ struct Sweeper: Sendable {
             + layout.tempEntries(record.udid)
             + [MisdecodedTwin(home: home).deviceFolder(record.udid)?.path].compactMap { $0 }
         var seen = Set<String>()
-        return candidates.filter { seen.insert($0).inserted }
+        return candidates.filter { $0 != recordFile && seen.insert($0).inserted }
     }
 
     func deviceBytes(_ udid: String) async -> Int64 {
@@ -148,7 +147,6 @@ struct Sweeper: Sendable {
         }
         if let twin = MisdecodedTwin(home: home).deviceFolder(record.udid) { MisdecodedTwin(home: home).removeEmptyFolders(above: twin) }
         layout.removeBridgeLockFolderIfEmpty()
-        try? ledger.remove(record.udid)
         return freed
     }
 
@@ -202,9 +200,10 @@ struct Audit: Sendable {
         search(layout.library.appendingPathComponent("Developer").path, for: udid, depth: 4, pruning: ["DerivedData", "CoreDevice", "data"], into: &found)
         found += layout.crashReports(containing: "SimDevice.\(udid)")
         found += await processes(udid: udid, warmers: warmers, deadline: deadline)
+        let claim = home.record(udid).path
         found += (recorded + home.ownedPaths(udid)).map { ($0 as NSString).expandingTildeInPath }.filter(PathProbe.exists)
         var seen = Set<String>()
-        return found.filter { seen.insert($0).inserted }
+        return found.filter { $0 != claim && seen.insert($0).inserted }
     }
 
     private func search(_ folder: String, for udid: String, depth: Int, pruning: Set<String>, into found: inout [String]) {

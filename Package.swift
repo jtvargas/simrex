@@ -68,7 +68,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SimRexTests",
-            dependencies: ["SimRexCore", "SimRexLifecycle", "SimRexServices", "SimRexApps", "SimRexDisplay", "SimRexHost", "SimRexMCP", "SimRexRex", "SimRexPane"],
+            dependencies: ["simrex", "SimRexCore", "SimRexLifecycle", "SimRexServices", "SimRexApps", "SimRexAutomation", "SimRexDisplay", "SimRexHost", "SimRexMCP", "SimRexRex", "SimRexPane"],
             swiftSettings: relaxed
         ),
     ]

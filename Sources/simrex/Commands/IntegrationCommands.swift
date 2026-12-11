@@ -99,7 +99,7 @@ struct PaneServices: ParsableCommand {
 }
 
 struct LicensesCommand: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "licenses", abstract: "Print the third-party notices and licence texts.")
+    static let configuration = CommandConfiguration(commandName: "licenses", abstract: "Print the SimRex licence and third-party notices and licences.")
 
     @OptionGroup var output: OutputOptions
 

@@ -46,13 +46,11 @@ struct ServiceSwitch: Sendable {
         async let jobs = launchctl.jobs(deadline: deadline)
         let (off, loaded) = (try await disabled, try await jobs)
         let dormant = plists.labels.filter { !off.contains($0) && !loaded.loaded.contains($0) }
-        return ServiceSnapshot(disabled: off, jobs: loaded, dormant: Set(dormant), taken: began)
+        return ServiceSnapshot(disabled: off, jobs: loaded, dormant: dormant, taken: began)
     }
 
     func start(_ labels: [String], assuming hint: ServiceSnapshot? = nil, deadline: Deadline) async throws -> StartOutcome {
-        let paths = plists.resolve(labels)
-        let loadable = { (label: String) in paths[label] != nil || !plists.rootKnown }
-        let isDown = { (state: ServiceSnapshot, label: String) in state.isOff(label) || (!state.isLoaded(label) && loadable(label)) }
+        let isDown = { (state: ServiceSnapshot, label: String) in state.isOff(label) || state.isDormant(label) }
 
         var state: ServiceSnapshot
         var confirmed = false
@@ -64,6 +62,7 @@ struct ServiceSwitch: Sendable {
         guard !planned.isEmpty else { return StartOutcome(snapshot: state) }
 
         let work = Self.working(within: deadline)
+        let paths = plists.resolve(labels)
         let batch = planned.compactMap { paths[$0] }
         if !batch.isEmpty { await launchctl.load(plists: batch, deadline: work) }
         if !batch.isEmpty || !confirmed { state = try await snapshot(deadline: deadline) }
@@ -80,7 +79,7 @@ struct ServiceSwitch: Sendable {
         return StartOutcome(
             pending: labels.filter(touched.contains),
             stillDisabled: labels.filter(state.isOff),
-            notStarted: labels.filter { !state.isOff($0) && !state.isLoaded($0) && loadable($0) },
+            notStarted: labels.filter(state.isDormant),
             failures: failures, snapshot: state)
     }
 

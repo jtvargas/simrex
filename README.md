@@ -7,7 +7,7 @@ Run iOS simulators from the terminal: a command-line tool, an MCP server for AI 
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-blue?style=flat-square" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-blue?style=flat-square" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/macOS-15%2B%20·%20Apple%20silicon-black?style=flat-square" alt="macOS 15 or newer on Apple silicon">
   <img src="https://img.shields.io/badge/Xcode-27-1575F9?style=flat-square" alt="Xcode 27">
   <img src="https://img.shields.io/badge/Swift-6-F05138?style=flat-square" alt="Swift 6">
@@ -18,9 +18,9 @@ SimRex starts iOS simulators without Simulator.app and controls them through com
 
 ## What it does
 
-- **Starts a simulator in about 2 seconds.** One spare simulator is kept booted in the background; `simrex up` hands it over. A cold start takes 11 to 13 seconds.
+- **Prepares one spare by default.** SimRex boots it once, then shuts it down until the next compatible request. Set `SIMREX_SPARE_LIMIT=0` to disable spares.
 - **Uses fewer resources.** About 85 processes per simulator instead of about 290, because 173 Apple background services (Siri, Spotlight, iCloud, widgets, …) are off by default. Each can be switched on while the simulator runs.
-- **Shows the simulator in a Rex pane.** `simrex attach` draws the live screen over the pane. Pointer clicks, drags and scrolling are sent as touches; a type mode sends keys.
+- **Shows the simulator in a Rex pane.** Run `simrex` to open the project's simulator. Click, drag, scroll, or type into a focused field. Press `ctrl+g` to return to pane controls.
 - **Gives agents 29 tools over MCP.** Read the screen as an accessibility tree, tap and type by id or label, wait for an element, build and run an Xcode scheme, read logs from a cursor, send a push, open a URL. The same tools are available as shell commands.
 - **Deletes completely.** `simrex down` removes the simulator's folder, its files in temp and log folders, its crash reports and any process it left running, then lists anything that remains.
 
@@ -64,9 +64,13 @@ simrex list
 **Script a smoke test.** Every command returns an exit status and can print JSON, so a shell script or a CI step can start a simulator, run the app, check a screen and clean up.
 
 ```sh
-simrex up smoke && simrex app smoke run MyApp \
-  && simrex ui smoke wait --label "Welcome" --timeout-ms 15000
-status=$?; simrex down smoke; exit $status
+session=$(simrex up --json) || exit 1
+sim=$(jq -er '.sim' <<<"$session") || exit 1
+generation=$(jq -er 'select(.acquired) | .generation' <<<"$session") || exit 1
+simrex app "$sim" run MyApp && simrex ui "$sim" wait --label Welcome --timeout-ms 15000
+status=$?
+simrex down "$sim" --generation "$generation" || exit 1
+exit "$status"
 ```
 
 **Keep a prepared simulator.** A signed-in account or seeded data survives between sessions, and a snapshot returns it to a known state.
@@ -102,10 +106,18 @@ The first build takes a few minutes. SimRex keeps its simulators and state in `~
 ## Quick start
 
 ```sh
-simrex up demo            # start a simulator named demo (any name works)
-simrex attach demo        # in a Rex pane: show it, with services and logs views
-simrex down demo          # shut it down and delete it
+# From your Xcode project
+simrex run                # pick a scheme if needed, build, launch and open beside the shell in Rex
+simrex inspect            # see the controls on screen
+simrex tap Login          # tap by label
+simrex screenshot         # save an image
+simrex enable push        # start and check push services
+simrex logs               # follow until Ctrl-C in a terminal
+simrex stop               # shut down but keep the data
+simrex delete             # permanently remove it
 ```
+
+To see just the simulator, run `simrex` in a Rex pane. `simrex run --headless` skips the pane; `--fresh` creates another simulator. If several belong to this project, `simrex list` shows their handles. Pass `--sim <handle>` to `run`, `tap`, `inspect`, `screenshot` and `enable`, or a positional handle to `logs`, `stop` and `delete`. Existing `up`, `attach`, `ui`, `app` and `down` commands still work.
 
 For an agent:
 
@@ -183,7 +195,7 @@ Memory on this macOS build is about four times higher than normal for both colum
 
 ## Status
 
-Version 0.1.0. Tested on one Mac: the configuration above, a 2560 × 1440 display at 1×, Rex 1.0.1. A Retina display, other device types and other iOS versions have not been tested.
+The measurements above are from 0.1.0, on a 2560 × 1440 display at 1× with Rex 1.0.1. They are not guarantees for other configurations.
 
 Display, touch and service control use undocumented Xcode interfaces (the ones Simulator.app uses), so an Xcode update can break them. Known limits are listed in [Troubleshooting](docs/troubleshooting.md#known-limits).
 
@@ -192,9 +204,16 @@ Display, touch and service control use undocumented Xcode interfaces (the ones S
 ```sh
 swift build
 swift test
+scripts/check-latency.py demo --binary .build/release/simrex --clients 2
 ```
 
+Use a running test simulator for the optional latency check. It fails if the 95th percentile of 20 `list` or `status` calls is 100 ms or more. Run with `DEVELOPER_DIR` pointing to each Xcode installation you support; also check `doctor --sim` and live input after changing Xcode.
+
 Source layout: [How it works](docs/architecture.md#source-layout).
+
+## Licence
+
+Original SimRex code is [MIT licensed](LICENSE). Third-party components retain their own licences.
 
 ## Credits
 

@@ -4,6 +4,7 @@ import SimRexCore
 struct ClientRegistry {
     struct Session {
         let channel: FrameChannel
+        let admission: HostIngress.Permit
         var info: ClientInfo?
     }
 
@@ -12,11 +13,13 @@ struct ClientRegistry {
 
     private static let unreadable = ResponseLine.encode(.failure(HostFailure.unreadableFrame), request: HostWire.handshakeRequest, revision: 0)
 
-    mutating func admit(_ descriptor: Int32, post: @escaping HostSignal.Post) {
+    mutating func admit(_ connection: HostIngress.Connection, ingress: HostIngress, post: @escaping HostSignal.Post) {
         lastClient += 1
         let client = lastClient
-        let channel = FrameChannel(descriptor: descriptor, refusal: Self.unreadable, onFrame: { post(.frame(client, $0)) }, onClose: { _ in post(.closed(client)) })
-        sessions[client] = Session(channel: channel)
+        let channel = FrameChannel(descriptor: connection.takeDescriptor(), ingress: ingress, refusal: Self.unreadable, onFrame: { frame, bytes in
+            ingress.receive(frame, bytes: bytes, client: client, post: post)
+        }, onClose: { _ in post(.closed(client)) })
+        sessions[client] = Session(channel: channel, admission: connection.admission)
         channel.activate()
     }
 

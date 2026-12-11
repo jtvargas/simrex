@@ -20,48 +20,154 @@ extension PaneCoordinator {
         }
     }
 
-    func pollStatus() {
+    func stageChanged() {
+        guard let stage else { return }
+        if stage.isVisible != isVisible {
+            isVisible = stage.isVisible
+            if isVisible {
+                refreshStatus()
+                refreshView()
+            } else {
+                pausePolling()
+                setTyping(false)
+                if let lifted = gesture.cancel() { perform(lifted) }
+            }
+        }
+        draw()
+    }
+
+    func pausePolling() {
+        statusClock?.cancel()
+        statusClock = nil
         statusTask?.cancel()
+        statusTask = nil
+        statusPending = false
+        quitting = false
+        refreshView()
+    }
+
+    private func reportStatusIssue(_ issue: PaneNotice?) {
+        guard statusIssue != issue else { return }
+        if notice == statusIssue { clearNotice() }
+        statusIssue = issue
+        if let issue { post(issue) } else { draw() }
+    }
+
+    func refreshStatus() {
+        guard phase == .live, isVisible, let sim else { return }
+        if statusTask != nil {
+            statusPending = true
+            return
+        }
+        statusClock?.cancel()
+        statusClock = nil
         statusTask = Task { @MainActor in
-            while !Task.isCancelled {
-                await self.refreshStatus()
-                try? await Task.sleep(for: Self.statusPeriod)
+            guard !Task.isCancelled else { return }
+            self.statusPending = false
+            let revision = self.buildRevision
+            do {
+                let status = try await sim.call(HostMethod.status)
+                guard !Task.isCancelled else { return }
+                let shown = self.summary
+                self.summary?.apply(status: status)
+                let engines = status["engines"].objectValue ?? [:]
+                let issue = engines.first { $0.value["hint"].stringValue != nil }.map { engine, entry in
+                    PaneNotice(message: "\(engine): \(entry["detail"].stringValue ?? "unavailable")", hint: entry["hint"].stringValue, tone: .error)
+                }
+                self.reportStatusIssue(issue)
+                if revision == self.buildRevision, let apps = status["engines"]["apps"].objectValue {
+                    let progress = apps["progress"]?["text"].stringValue.map { PaneNotice.info($0) }
+                    if progress != self.buildProgress {
+                        self.buildProgress = progress
+                        if let progress {
+                            if self.notice?.tone == .success { self.clearNotice() }
+                            self.rex?.report(.working, progress.message)
+                        }
+                        self.draw()
+                    }
+                }
+                if self.summary != shown { self.draw() }
+                if self.quitting, !self.statusPending { self.confirmQuit() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if self.quitting {
+                    self.quitting = false
+                    self.post(.failure(error))
+                } else {
+                    self.reportStatusIssue(.failure(error))
+                }
+            }
+            self.statusTask = nil
+            if self.statusPending {
+                self.statusPending = false
+                self.refreshStatus()
+            } else {
+                self.statusClock = Task { @MainActor in
+                    try? await Task.sleep(for: Self.statusPeriod)
+                    guard !Task.isCancelled else { return }
+                    self.statusClock = nil
+                    self.refreshStatus()
+                    if self.mode == .services { self.loadServices() }
+                }
             }
         }
     }
 
-    func refreshStatus() async {
-        guard phase == .live, let sim, let status = try? await sim.call(HostMethod.status), phase == .live else { return }
-        let shown = summary
-        summary?.apply(status: status)
-        fitStage()
-        if summary != shown { draw() }
+    private func buildNote(_ data: JSONValue, text: String, phase: String) {
+        buildRevision += 1
+        switch phase {
+        case "failed":
+            buildProgress = nil
+            rex?.report(.error, text)
+            post(PaneNotice(message: text, hint: data["hint"].stringValue, tone: .error))
+        case "done":
+            buildProgress = nil
+            rex?.report(.idle, text)
+            post(data["readiness"].stringValue == "ready" ? .success(text) : .info(text))
+            refreshStatus()
+        default:
+            buildProgress = .info(text)
+            if notice?.tone != .error { clearNotice() }
+            rex?.report(.working, text)
+            draw()
+        }
     }
 
     private func hear(_ event: HostEvent) {
         let data = event.data
+        var author: String { data["client_kind"].stringValue == ClientKind.mcp.rawValue ? "Agent" : data["client"].stringValue ?? "Remote" }
         switch event.name {
         case EventName.input:
-            guard let x = data["x"].doubleValue, let y = data["y"].doubleValue else { return }
+            guard isVisible, mode == .screen, let x = data["x"].doubleValue, let y = data["y"].doubleValue else { return }
+            cancelFocusCheck()
+            showControl(author)
             stage?.showTouch(kind: data["kind"].stringValue ?? "touch", phase: data["phase"].stringValue, at: UnitPoint(x: x, y: y),
                              client: data["client"].stringValue ?? ClientKind.mcp.rawValue)
         case EventName.note:
             guard let text = data["text"].stringValue, !text.isEmpty else { return }
-            let author = data["client_kind"].stringValue == ClientKind.mcp.rawValue ? "agent" : data["client"].stringValue ?? "agent"
-            post(.agent("\(author) · \(text)"))
+            if data["tool"].stringValue == "app_build_run", let phase = data["phase"].stringValue {
+                if isVisible, data["client_kind"].stringValue == ClientKind.mcp.rawValue { showControl(author) }
+                buildNote(data, text: text, phase: phase)
+            } else if isVisible, controller != "You", notice?.tone != .error {
+                showControl(author)
+                post(.agent(text))
+            }
         case EventName.services:
             summary?.apply(services: data)
-            board.show(categories: data)
-            if mode == .services, board.needsDaemons { loadDaemons() }
-            Task { @MainActor in await self.refreshStatus() }
-            draw()
+            if isVisible, mode == .services {
+                board.show(categories: data)
+                if board.needsDaemons { loadServices() }
+                draw()
+            }
+            refreshStatus()
         case EventName.engine:
-            Task { @MainActor in await self.refreshStatus() }
+            refreshStatus()
         case EventName.lease:
             if let clients = data["clients"].intValue { summary?.clients = clients }
+            if quitting { refreshStatus() }
         case EventName.stopping:
             stopReason = data["reason"].stringValue
-            phase = .lost
+            loseHost()
         default:
             break
         }
@@ -73,20 +179,31 @@ extension PaneCoordinator {
         stopReason = nil
         rex?.report(.idle, "\(name) ready")
         post(.success("Reconnected to the simulator host"))
-        pollStatus()
-        if mode == .logs { followLogs() }
-        if mode == .services { loadServices() }
+        refreshStatus()
+        refreshView()
+    }
+
+    func stopCalls() {
+        inputs?.cancel()
+        commands?.cancel()
+        setTyping(false)
+        pausePolling()
+        _ = gesture.cancel()
+    }
+
+    private func loseHost() {
+        guard phase == .live else { return }
+        phase = .lost
+        prompt = nil
+        buildProgress = nil
+        statusIssue = nil
+        stopCalls()
     }
 
     private func waitForHost(_ sim: SimClient) async -> Bool {
         let reason = stopReason
         let why = Self.explain(reason)
-        phase = .lost
-        prompt = nil
-        typeMode = false
-        statusTask?.cancel()
-        logsTask?.cancel()
-        if let lifted = gesture.cancel() { perform(lifted) }
+        loseHost()
         rex?.report(.error, "Lost the host of \(name): \(why)")
         pin(PaneNotice(message: "Lost the simulator host: \(why)", hint: "reconnecting as soon as it is back · q quits", tone: .error))
         var grace = reason == Self.requestedReason ? Self.requestedStopGrace : 0
@@ -120,7 +237,7 @@ extension PaneCoordinator {
 
     private func sayFarewell(_ line: String) async {
         phase = .leaving
-        statusTask?.cancel()
+        pausePolling()
         stage?.close()
         stage = nil
         showBanner(Banner(title: name, line: line))

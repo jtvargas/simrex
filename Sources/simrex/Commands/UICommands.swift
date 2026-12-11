@@ -36,16 +36,24 @@ struct ScreenPointArgument: ExpressibleByArgument {
 }
 
 struct UIDescribe: ToolCommand {
+    static let configuration = CommandConfiguration(commandName: "describe", abstract: "List the elements on screen with their labels, ids and frames in points.")
+
+    @Argument(help: "Simulator name or UDID.")
+    var sim: String
+
+    @OptionGroup var query: ScreenQuery
+    @OptionGroup var output: OutputOptions
+
+    func request() -> ToolRequest { query.request(sim: sim) }
+    func text(_ result: JSONValue) -> String { UIFormat.described(result, sim: sim) }
+}
+
+struct ScreenQuery: ParsableArguments {
     enum MatchKey: String, ExpressibleByArgument, CaseIterable {
         case label
         case id
         case value
     }
-
-    static let configuration = CommandConfiguration(commandName: "describe", abstract: "List the elements on screen with their labels, ids and frames in points.")
-
-    @Argument(help: "Simulator name or UDID.")
-    var sim: String
 
     @Flag(help: "List every element, not only the ones that can be acted on.")
     var all = false
@@ -62,16 +70,12 @@ struct UIDescribe: ToolCommand {
     @Option(help: "Cap on elements listed (default 150).")
     var maxElements: Int?
 
-    @OptionGroup var output: OutputOptions
-
-    func request() -> ToolRequest {
+    func request(sim: String) -> ToolRequest {
         ToolRequest("ui_describe", .fields([
             "sim": .string(sim), "filter": all ? "all" : nil, "match": match.map(JSONValue.string), "match_key": matchKey.map { .string($0.rawValue) },
             "deep": deep ? true : nil, "max_elements": maxElements.map { JSONValue($0) },
         ]))
     }
-
-    func text(_ result: JSONValue) -> String { UIFormat.described(result, sim: sim) }
 }
 
 struct UIWait: ToolCommand {
@@ -93,10 +97,6 @@ struct UIWait: ToolCommand {
     }
 
     func text(_ result: JSONValue) -> String { UIFormat.waited(result) }
-
-    func succeeded(_ result: JSONValue) -> Bool {
-        result["found"].boolValue != false && result["quiet"].boolValue != false
-    }
 }
 
 struct UITap: ToolCommand {
@@ -229,17 +229,23 @@ struct UIButton: ToolCommand {
 }
 
 struct UIScreenshot: AsyncParsableCommand, SimScoped {
+    static let configuration = CommandConfiguration(commandName: "screenshot", abstract: "Save a picture of the screen and print where it is.")
+
+    @Argument(help: "Simulator name or UDID.")
+    var sim: String
+
+    @OptionGroup var capture: CaptureOptions
+
+    func run() async throws { try await capture.save(sim: sim) }
+}
+
+struct CaptureOptions: ParsableArguments {
     enum Format: String, ExpressibleByArgument, CaseIterable {
         case jpeg
         case png
 
         var fileExtension: String { self == .jpeg ? "jpg" : "png" }
     }
-
-    static let configuration = CommandConfiguration(commandName: "screenshot", abstract: "Save a picture of the screen and print where it is.")
-
-    @Argument(help: "Simulator name or UDID.")
-    var sim: String
 
     @Option(help: "File to write (default ./simrex-<name>.jpg).")
     var out: String?
@@ -254,9 +260,9 @@ struct UIScreenshot: AsyncParsableCommand, SimScoped {
 
     @OptionGroup var output: OutputOptions
 
-    func run() async throws {
+    func save(sim: String) async throws {
         let arguments = JSONValue.fields(["sim": .string(sim), "max_width": maxWidth.map { JSONValue($0) }, "format": .string(format.rawValue)])
-        let (sim, reason) = (sim, reason.reason)
+        let reason = reason.reason
         let (name, shot) = try await Ticker.during(output.json ? nil : Waiting.label(for: sim)) {
             try await Composition.withClient { client in
                 (try await client.resolve(sim).name, try await client.tools.call("ui_screenshot", arguments: arguments, reason: reason))

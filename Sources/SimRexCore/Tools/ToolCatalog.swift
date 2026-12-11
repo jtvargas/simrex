@@ -81,14 +81,18 @@ public enum ToolCatalog {
                         readOnly: readOnly, destructive: destructive, repeatable: readOnly || repeatable, timeout: timeout)
     }
 
-    private static let featureIDs = Schema.strings("Feature ids (push, storekit, universal-links, icloud, …) or category ids; see services_status")
+    private static let featureIDs = Schema.strings("Feature ids (push, storekit, universal-links, health) or categories. Use feature:icloud or category:icloud to disambiguate toggles; require and doctor prefer features.")
 
     static let fleet: [ToolSpec] = [
-        tool("sim_list", "List simulators", "List SimRex simulators: the `sim` handle, name, state, policy and last use of each. Call it to reuse a simulator instead of starting another.", scope: .fleet, readOnly: true),
+        tool("sim_list", "List simulators", "List simulator handles, projects, state and policy without starting hosts. Sizes may be unavailable until explicitly measured.", scope: .fleet, [
+            "spares": Schema.boolean("Include prepared and warming spares"),
+            "sizes": Schema.boolean("Refresh disk usage instead of using cached figures"),
+        ], readOnly: true),
         tool("sim_up", "Start a simulator",
-             "Start a slim simulator. Returns its `sim` handle for every other tool and a `log_cursor` for logs_query; `screen` is the size in points, and `starting` names engines that are still coming up (sim_status shows when they are ready). Takes a few seconds from the warm spare, 12 to 25 s cold. Idempotent for the same name: an existing simulator is booted and returned.",
+             "Start an isolated simulator by omitting name. Only specify name to share or resume one. Keep sim (UDID), acquired, generation and log_cursor. Use sim_down with generation to clean up a simulator you acquired. Starting engines are listed under starting.",
              scope: .fleet, [
                 "name": Schema.string("Name to give it; reuses the simulator of that name if it exists"),
+                "project": Schema.string("Explicitly reuse the simulator for this absolute project directory. Omit both project and name for an isolated session."),
                 "device": Schema.string("Device model, for example \"iPhone 18 Pro\" (default)"),
                 "os": Schema.string("Runtime, for example \"iOS 27.2\" (default: newest installed iOS)"),
                 "profile": Schema.string("Service profile: \"slim\" (default), \"stock\", or a profile name saved in SimRex home"),
@@ -100,6 +104,7 @@ public enum ToolCatalog {
              "Shut a simulator down for every client that uses it, and apply a policy. delete removes every trace and returns the audit (`leftovers` is empty when clean); keep leaves it shut down with its data. Succeeds if the simulator is already gone.",
              scope: .fleet, [
                 "sim": Schema.sim,
+                "generation": Schema.string("For automated cleanup, pass generation from sim_up and the exact sim UDID; refuses if ownership changed"),
                 "policy": Schema.string("delete or keep (default: the simulator's own policy)", enum: ["delete", "keep"]),
              ], required: ["sim"], destructive: true, timeout: .seconds(120)),
     ]
@@ -109,24 +114,24 @@ public enum ToolCatalog {
     ]
 
     static let apps: [ToolSpec] = [
-        tool("app_build_run", "Build and run", "Build an Xcode scheme for the simulator, install it and launch it; a build can take minutes. Returns bundle_id, pid and build_ms; a failed build returns at most 20 compiler errors with file and line. Build products stay inside SimRex home.", [
+        tool("app_build_run", "Build and run", "Build the selected scheme, install its runnable app and launch it. Returns bundle_id, pid, build_ms, readiness and settled. Only ready confirms the app is in front. A build can take minutes.", [
             "scheme": Schema.string("Scheme to build"),
             "project": Schema.string("Path to the .xcodeproj (omit when workspace is given or the folder has exactly one)"),
             "workspace": Schema.string("Path to the .xcworkspace"),
             "directory": Schema.string("Folder to look in (default: the caller's working directory)"),
             "configuration": Schema.string("Build configuration (default Debug)"),
             "reason": Schema.reason,
-        ], required: ["scheme"], repeatable: true, timeout: .seconds(900)),
+        ], required: ["scheme"], timeout: .seconds(900)),
         tool("app_install", "Install an app", "Install a built .app bundle. Returns its bundle id and the services its entitlements suggest.", [
             "path": Schema.string("Path to the .app bundle"),
         ], required: ["path"], repeatable: true, timeout: .seconds(120)),
-        tool("app_launch", "Launch an app", "Launch an installed app, wait until it is the app in front, and return its pid and `settled` (quiet once it is in front and the screen stopped changing; timeout if it was not in front within 10 s, in which case call ui_wait for one of its elements). Its unified-log output becomes the focus of logs_query. If it was already running, args and env are not applied: the result has `already: true` and a `note`; pass relaunch to apply them.", [
+        tool("app_launch", "Launch an app", "Launch an installed app. Returns pid, readiness (ready, launching, unverified or exited), and settled (visual stillness). Only ready confirms foreground. Check ui_wait before acting. logs_query follows this app. If already running, pass relaunch to apply args or env.", [
             "bundle_id": Schema.string("Bundle identifier"),
             "args": Schema.strings("Launch arguments"),
             "env": Schema.map("Environment variables for the app"),
             "relaunch": Schema.boolean("Terminate a running instance first (default false)"),
             "reason": Schema.reason,
-        ], required: ["bundle_id"], repeatable: true),
+        ], required: ["bundle_id"]),
         tool("app_terminate", "Terminate an app", "Terminate a running app. Succeeds if it is not running.", ["bundle_id": Schema.string("Bundle identifier")], required: ["bundle_id"], repeatable: true),
         tool("app_list", "List apps", "List installed apps and whether each is running.", [
             "include_system": Schema.boolean("Include Apple's built-in apps (default false)"),
@@ -134,7 +139,7 @@ public enum ToolCatalog {
     ]
 
     static let screen: [ToolSpec] = [
-        tool("ui_describe", "Read the screen", "Read the accessibility tree of the frontmost app: type, id, label, value and frame [x, y, width, height] of each element, in screen points. Prefer this over screenshots. Only on-screen elements are listed; swipe and read again to see more. An element may carry `selected: true`, or `overlay: true` for a system banner (listed first); `modal` is set while a system alert is up. `truncated` is true when max_elements or the 48 KB size budget cut the list; text longer than 240 characters is cut and that element has `cut: true`.", [
+        tool("ui_describe", "Read the screen", "List visible accessibility elements with type, id, label, value and frame [x, y, width, height] in points. Prefer this over screenshots. Swipe to reveal more. text_focused indicates an active text field. Elements may be selected or overlay (banner); modal indicates an alert. truncated indicates the element or 48 KB limit; cut marks text over 240 characters.", [
             "filter": Schema.string("interactable (default) or all", enum: ["interactable", "all"]),
             "match": Schema.string("Only elements whose match_key contains this text"),
             "match_key": Schema.string("Field that match applies to (default label)", enum: ["label", "id", "value"]),

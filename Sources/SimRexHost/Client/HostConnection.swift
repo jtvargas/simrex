@@ -30,7 +30,10 @@ public final class HostConnection: Sendable {
         let descriptor = try UnixSocket.connect(to: socket)
         let (events, feed) = AsyncStream.makeStream(of: HostEvent.self, bufferingPolicy: .bufferingNewest(bufferedEvents))
         let link = ClientLink(socket: socket, feed: feed)
-        let channel = FrameChannel(descriptor: descriptor, onFrame: { link.receive($0) }, onClose: { link.shut(reason: $0) })
+        let channel = FrameChannel(descriptor: descriptor, onFrame: { frame, _ in
+            link.receive(frame)
+            return nil
+        }, onClose: { link.shut(reason: $0) })
         channel.activate()
         do {
             let line = try WireFrame.hello(hello).line()

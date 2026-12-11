@@ -1,45 +1,37 @@
 import CoreGraphics
 import SimRexCore
 
-struct FingerBoard {
-    struct Finger {
-        var point: CGPoint
-        let edge: UInt32
-        let owner: ClientInfo
-        var seen: ContinuousClock.Instant
-    }
-
-    enum Contact: Equatable {
-        case one(TouchPhase, CGPoint, edge: UInt32)
+final class FingerBoard {
+    enum Contact: Equatable, Sendable {
+        case one(CGPoint, edge: UInt32)
         case two(CGPoint, CGPoint)
     }
 
-    private(set) var fingers: [Int: Finger] = [:]
+    enum Kind { case touch, wheel, pinch, tap, swipe }
 
-    var isEmpty: Bool { fingers.isEmpty }
+    let kind: Kind
+    let owner: ClientInfo
+    var contact: Contact
+    var seen = ContinuousClock.now
+    var work: Task<Void, any Error>?
+    var interruptedByHuman = false
 
-    func finger(of client: Int) -> Finger? { fingers[client] }
-
-    mutating func apply(_ phase: TouchPhase, at point: CGPoint, edge: UInt32, by client: ClientInfo, now: ContinuousClock.Instant) -> Contact? {
-        let held = fingers[client.id]
-        let tag = held?.edge ?? edge
-        var effective = phase
-        switch phase {
-        case .up:
-            guard held != nil else { return nil }
-            fingers[client.id] = nil
-        case .down, .move:
-            if held == nil { effective = .down }
-            fingers[client.id] = Finger(point: point, edge: tag, owner: client, seen: now)
-        }
-        guard let other = fingers.filter({ $0.key != client.id }).min(by: { $0.key < $1.key }) else {
-            return .one(effective, point, edge: tag)
-        }
-        if phase == .up { return .one(.move, other.value.point, edge: 0) }
-        return other.key < client.id ? .two(other.value.point, point) : .two(point, other.value.point)
+    init(kind: Kind, owner: ClientInfo, contact: Contact) {
+        self.kind = kind
+        self.owner = owner
+        self.contact = contact
     }
 
-    func silent(since limit: ContinuousClock.Instant) -> [Finger] {
-        fingers.values.filter { $0.seen <= limit }
+    var liftDeadline: ContinuousClock.Instant? {
+        switch kind {
+        case .wheel: seen + .milliseconds(120)
+        case .touch, .pinch: seen + .seconds(8)
+        case .tap, .swipe: nil
+        }
+    }
+
+    static var humanControl: ToolFailure {
+        ToolFailure("human_control", "a person took control of the simulator",
+                    hint: "wait for them to finish, then read the screen with ui_describe before acting again", retryable: true)
     }
 }

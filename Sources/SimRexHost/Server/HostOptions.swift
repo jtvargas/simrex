@@ -10,7 +10,8 @@ struct HostOptions: Sendable {
     var claimPatience = Duration.seconds(10)
     var ledgerTouch = Duration.seconds(15)
     var defaultTimeout = Duration.seconds(30)
-    var requestsPerClient = 512
+    var requestsPerClient = 32
+    var requestsTotal = 128
     var watchesSignals = true
 
     static let standard = HostOptions()

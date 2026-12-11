@@ -6,14 +6,14 @@
 
 ## The screen
 
-The simulator's screen is drawn flat over the pane, with no device frame, and follows the pane when you split, resize or move it. It hides when the pane's tab is not the one on screen.
+Run `simrex` to use this project's simulator in the current pane. With inline graphics the screen is part of the Rex window, including in Mission Control. Hidden tabs pause screen updates. If the terminal cannot accept inline frames, SimRex falls back to a native overlay. `SIMREX_RENDERER=native simrex` forces that mode; Mission Control treats the overlay as a separate window.
 
 | Input | What it does |
 |---|---|
 | Click, drag | Touch and swipe |
 | Scroll | Scroll |
 | Option-drag | Pinch |
-| `i` | Type mode: every key goes to the simulator. `ctrl+g` leaves it. Paste works, including text a US keyboard cannot type |
+| `i` | Type manually if a focused text field is not detected. In type mode, keys and pastes go to the simulator; `ctrl+g` returns to pane controls |
 | `h` `k` `r` | Home, lock, rotate |
 | `d` `+` `-` | Dark or light, larger or smaller text |
 | `?` | Help |
@@ -22,6 +22,8 @@ The simulator's screen is drawn flat over the pane, with no device frame, and fo
 When an agent touches the simulator, an orange mark shows where, and the last line of the pane shows the reason the agent gave.
 
 The first click on a pane that does not have focus gives it focus, as in any Rex pane.
+
+When macOS lets Rex read window titles, switching to another Rex session also pauses the screen. Inline graphics work without Screen Recording permission; without it SimRex can still detect inactive tabs and zoomed-out panes within the session.
 
 ## Services view (`v`)
 
@@ -64,4 +66,4 @@ An agent running inside Rex can call `pane_open` to show its simulator beside it
 
 ## If the screen is not where the pane is
 
-SimRex places the screen from a measurement of the Rex window. Rest the pointer on the pane for a moment: it measures the pane and remembers the result. More in [Troubleshooting](troubleshooting.md).
+Only the native fallback measures the Rex window. Rest the pointer on the pane for a moment to update its placement. More in [Troubleshooting](troubleshooting.md).
