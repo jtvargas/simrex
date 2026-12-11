@@ -1,0 +1,16 @@
+disabled_rules:
+  - trailing_comma
+  - line_length
+  - identifier_name
+  - function_body_length
+  - type_body_length
+  - file_length
+  - cyclomatic_complexity
+  - function_parameter_count
+  - large_tuple
+  - nesting
+excluded:
+  - .build
+  - Sources/IdbProto
+  - Sources/SimHostKit
+  - Sources/CSimHost
