@@ -14,17 +14,93 @@ Run iOS simulators from the terminal: a command-line tool, an MCP server for AI 
   <img src="https://img.shields.io/badge/MCP-29%20tools-6E56CF?style=flat-square" alt="MCP server with 29 tools">
 </p>
 
-SimRex starts iOS simulators without Simulator.app and controls them through commands. A simulator boots with Apple's background services switched off, can be displayed and touched inside a terminal pane, can be operated by an agent through MCP tools, and is removed with all of its files when deleted.
+Start a simulator, run your app and verify a tap without leaving the terminal. SimRex uses Apple's iOS runtime with a smaller set of background services. Use `simrex up --profile stock` when you need Apple's defaults.
+
+[Install](#install) · [Quick start](#quick-start) · [SimRex vs Device Hub](#simrex-vs-device-hub) · [Try the example app](#try-the-example-app)
 
 ## What it does
 
 - **Prepares one spare by default.** SimRex boots it once, then shuts it down until the next compatible request. Set `SIMREX_SPARE_LIMIT=0` to disable spares.
-- **Uses fewer resources.** About 85 processes per simulator instead of about 290, because 173 Apple background services (Siri, Spotlight, iCloud, widgets, …) are off by default. Each can be switched on while the simulator runs.
+- **Starts slim.** Services such as Siri, Spotlight, iCloud and widgets are off by default. Enable the ones your app needs while the simulator runs, for example with `simrex enable push`.
 - **Shows the simulator in a Rex pane.** Run `simrex` to open the project's simulator. Click, drag, scroll, or type into a focused field. Press `ctrl+g` to return to pane controls. Press `s` to save a screenshot to your Desktop or `Shift+S` to copy it to the clipboard.
 - **Gives agents 29 tools over MCP.** Read the screen as an accessibility tree, tap and type by id or label, wait for an element, build and run an Xcode scheme, read logs from a cursor, send a push, open a URL. The same tools are available as shell commands.
 - **Deletes completely.** `simrex down` removes the simulator's folder, its files in temp and log folders, its crash reports and any process it left running, then lists anything that remains.
 
 [Getting started](docs/getting-started.md) · [The Rex pane](docs/rex.md) · [Agents](docs/agents.md) · [Services](docs/services.md) · [Deleting and keeping](docs/lifecycle.md) · [How it works](docs/architecture.md) · [Troubleshooting](docs/troubleshooting.md)
+
+## SimRex vs Device Hub
+
+With the same Trail app open, SimRex ran **92 simulator processes instead of 366**. Its simulator processes had an **81% smaller combined memory footprint**. Apple's stock simulator used less CPU in the same short sample.
+
+Use **SimRex** for terminal workflows, scripted UI checks and running multiple isolated simulators. Choose **Device Hub** when you want Xcode's device list and the full set of Apple services without configuring them.
+
+| What we measured | SimRex 0.2.1 · slim | Device Hub 27.3 · stock | Difference with SimRex |
+|---|---:|---:|---:|
+| Trail · processes | 92 | 366 | 75% fewer |
+| Trail · memory footprint | 3.14 GiB | 16.32 GiB | 81% lower |
+| Trail · threads | 227 | 856 | 73% fewer |
+| Trail · CPU time per 1 s sample | 16.75 ms | 11.47 ms | 46% higher |
+| Trail · context switches per sample | 151 | 230 | 34% fewer |
+| Trail · interrupt wakeups per sample | 36 | 59 | 39% fewer |
+| Device data on disk after launching Trail | 280 MiB | 2,485 MiB | 89% less |
+| Home Screen · processes | 87 | 295 | 71% fewer |
+| Home Screen · memory footprint | 2.74 GiB | 13.46 GiB | 80% lower |
+| Settings · processes | 89 | 315 | 72% fewer |
+| Settings · memory footprint | 3.00 GiB | 14.50 GiB | 79% lower |
+
+**Scope:** Two fresh iPhone 18 Pro simulators on iOS 27.2 (24B8117), Apple M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3. These are simulator process trees, **not total Mac RAM or viewer performance**. This Mac reported a simulator shared-cache issue that can inflate memory use. Short samples vary; don't extrapolate these numbers to battery life or other Macs.
+
+### Command timings
+
+For automation, we compared the SimRex CLI with `xcrun simctl` targeting the stock device shown in Device Hub. These are **not** timings of clicks in Device Hub.
+
+| Task | SimRex | `xcrun simctl` |
+|---|---:|---:|
+| Check whether the device is running | 14.8 ms | 96.0 ms |
+| Save a 1206 × 2622 PNG | 101.5 ms | 383.0 ms |
+| List installed apps (40 on each) | 251.0 ms | 97.9 ms |
+| List devices (1 private vs 15 in Xcode) | 12.9 ms | 98.9 ms |
+
+SimRex also reports engine health in `status` and running state in the app list. The device lists differ in size, so the last row measures these two setups, not equal inventories.
+
+<details>
+<summary>Method, raw samples and benchmark commands</summary>
+
+We opened the Home Screen, Settings and then Trail on both devices. Device Hub displayed the default-set simulator. SimRex used a separate device set, the default slim profile (173 services off) and no spare. Both viewers showed Trail; the Rex pane could be hidden during the earlier samples.
+
+- [Resource sampler](scripts/measure-simulators.swift): medians of three paired one-second intervals per screen. Counts and summed `ri_phys_footprint` include `launchd_sim` and descendants, excluding host tools, viewers and shared CoreSimulator services. CPU, context switches and wakeups use processes present at both ends of an interval. The disk row is one `du -sk` reading of each device's `data` directory, excluding runtimes and build products.
+- [Workflow runner](scripts/compare-workflows.py): one warmup, then five alternating pairs per command. Medians include CLI startup, not output validation. The runner checks device state, the Trail bundle and native PNG dimensions.
+- [Raw samples and environment](docs/research/device-hub-0.2.1.json). Differences use unrounded values from one run on one Mac.
+
+To sample your own pair, install and launch Trail on both simulators, keep both in portrait, and run from the SimRex checkout. Set `SLIM` and `STOCK` to their respective UDIDs and `SIMREX_HOME` to the directory containing your SimRex device set.
+
+```sh
+swiftc -O Sources/SimRexServices/Engine/SimProcessTree.swift scripts/measure-simulators.swift -o /tmp/measure-simulators
+/tmp/measure-simulators "$SLIM" "$STOCK"
+SIMREX_HOME="${SIMREX_HOME:-$HOME/.simrex}" python3 scripts/compare-workflows.py --binary "$(command -v simrex)" "$SLIM" "$STOCK"
+```
+
+</details>
+
+## Try the example app
+
+<img src="docs/media/trail.webp" width="880" alt="Trail running in SimRex on an iPhone 18 Pro. Tapping Start hike by label changes the Lake Agnes screen to show End hike.">
+
+The screenshot shows the actual simulator after the tap. The commands alongside it show how to verify the new button label without hard-coding screen coordinates.
+
+Download and unzip [Trail's source and artwork](https://github.com/jtvargas/simrex/releases/download/v0.2.1/Trail-Example.zip). After [installing SimRex](#install), run this inside `Trail-Example`. If `simrex list` already shows a simulator named `Trail`, use a new name throughout.
+
+```sh
+sh build.sh
+simrex up Trail
+simrex app Trail install ./Trail.app
+simrex app Trail launch com.simrex.Trail
+simrex inspect --sim Trail
+simrex tap "Start hike" --sim Trail
+simrex ui Trail wait --label "End hike"
+```
+
+To watch in Rex, run `simrex attach Trail` in a second pane before tapping. When finished, `simrex down Trail` deletes the example simulator and its data.
 
 ## Use cases
 
@@ -170,29 +246,6 @@ The services view: each category's state, approximate memory cost and what stops
 
 More in [How it works](docs/architecture.md); the design notes and measurements are in [`docs/PLAN.md`](docs/PLAN.md) and [`docs/research`](docs/research).
 
-## Measurements
-
-Apple M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.2, iPhone 18 Pro on iOS 27.2.
-
-| | Stock simulator | SimRex default |
-|---|---|---|
-| Processes, 2 minutes after boot | 287 | 85 |
-| Memory | 12.8 GiB | 2.7 GiB |
-
-| Operation | Time |
-|---|---|
-| `simrex up`, spare available | 1.7 to 3 s |
-| `simrex up`, cold | 11 to 13 s |
-| `simrex down`, deleted and checked | 4 to 5 s |
-| `simrex list`, `simrex status` | under 0.1 s |
-| `ui_describe` | 20 to 70 ms |
-| `ui_tap`, static screen / with a navigation animation | 0.3 s / 1.2 s |
-| `app_launch` of an installed app | 1.5 s (about 8 s for the first launch after a start) |
-| `services_require push storekit` | 0.5 s |
-| `logs_query` | 2 ms |
-
-Memory on this macOS build is about four times higher than normal for both columns because of a simulator shared-cache defect; compare the ratio, not the absolute values.
-
 ## Documentation
 
 | Goal | Page |
@@ -208,8 +261,6 @@ Memory on this macOS build is about four times higher than normal for both colum
 `simrex --help` lists every command; `simrex tools` lists every tool with its arguments.
 
 ## Status
-
-The measurements above are from 0.1.0, on a 2560 × 1440 display at 1× with Rex 1.0.1. They are not guarantees for other configurations.
 
 Display, touch and service control use undocumented Xcode interfaces (the ones Simulator.app uses), so an Xcode update can break them. Known limits are listed in [Troubleshooting](docs/troubleshooting.md#known-limits).
 

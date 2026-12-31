@@ -1,0 +1,420 @@
+{
+  "environment": {
+    "machine": "Apple M5 Pro, 64 GiB",
+    "macOS": "27.2.1 (26B131)",
+    "xcode": "27.3 (27C47)",
+    "deviceHub": "27.3 (290.3.6)",
+    "device": "iPhone 18 Pro",
+    "iOS": "27.2 (24B8117)",
+    "simrex": "0.2.1 (643267a), slim, spare limit 0",
+    "app": "Trail 1.0 (com.simrex.Trail)"
+  },
+  "scope": "Paired launchd_sim trees, not host UI or total Mac memory. Home, Settings, then Trail. SimRex pane visibility not verified for Home or Settings. Both viewers confirmed on Trail. Shared-cache warning in SimRex.",
+  "samples": {
+    "home": [
+      {
+        "simrex": {
+          "contextSwitches": 171,
+          "cpuUS": 11158,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1005311,
+          "footprintBytes": 2940981464,
+          "interruptWakeups": 70,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 87,
+          "threads": 217,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 106,
+          "cpuUS": 3865,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1005059,
+          "footprintBytes": 14451367400,
+          "interruptWakeups": 78,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 295,
+          "threads": 673,
+          "unreadable": 0
+        }
+      },
+      {
+        "simrex": {
+          "contextSwitches": 169,
+          "cpuUS": 13201,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 999639,
+          "footprintBytes": 2941014232,
+          "interruptWakeups": 64,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 87,
+          "threads": 218,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 1071,
+          "cpuUS": 93398,
+          "currentOnly": 0,
+          "diskReadBytes": 245760,
+          "diskWrittenBytes": 4096,
+          "elapsedUS": 999815,
+          "footprintBytes": 14452432384,
+          "interruptWakeups": 86,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 295,
+          "threads": 690,
+          "unreadable": 0
+        }
+      },
+      {
+        "simrex": {
+          "contextSwitches": 173,
+          "cpuUS": 11584,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 999369,
+          "footprintBytes": 2940915904,
+          "interruptWakeups": 68,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 87,
+          "threads": 216,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 318,
+          "cpuUS": 9971,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 999368,
+          "footprintBytes": 14452383232,
+          "interruptWakeups": 76,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 295,
+          "threads": 687,
+          "unreadable": 0
+        }
+      }
+    ],
+    "settings": [
+      {
+        "simrex": {
+          "contextSwitches": 299,
+          "cpuUS": 18021,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1003779,
+          "footprintBytes": 3224184400,
+          "interruptWakeups": 50,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 89,
+          "threads": 231,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 8730,
+          "cpuUS": 350843,
+          "currentOnly": 3,
+          "diskReadBytes": 118784,
+          "diskWrittenBytes": 143360,
+          "elapsedUS": 1003876,
+          "footprintBytes": 15508046376,
+          "interruptWakeups": 86,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 314,
+          "threads": 879,
+          "unreadable": 0
+        }
+      },
+      {
+        "simrex": {
+          "contextSwitches": 153,
+          "cpuUS": 13861,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1000288,
+          "footprintBytes": 3224184400,
+          "interruptWakeups": 50,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 89,
+          "threads": 231,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 6503,
+          "cpuUS": 853000,
+          "currentOnly": 1,
+          "diskReadBytes": 4055040,
+          "diskWrittenBytes": 53248,
+          "elapsedUS": 1000305,
+          "footprintBytes": 15569504992,
+          "interruptWakeups": 92,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 315,
+          "threads": 871,
+          "unreadable": 0
+        }
+      },
+      {
+        "simrex": {
+          "contextSwitches": 358,
+          "cpuUS": 19153,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 997915,
+          "footprintBytes": 3224249936,
+          "interruptWakeups": 48,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 89,
+          "threads": 231,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 2263,
+          "cpuUS": 69656,
+          "currentOnly": 1,
+          "diskReadBytes": 20480,
+          "diskWrittenBytes": 4096,
+          "elapsedUS": 997928,
+          "footprintBytes": 15572210056,
+          "interruptWakeups": 76,
+          "packageIdleWakeups": 0,
+          "previousOnly": 0,
+          "processes": 316,
+          "threads": 865,
+          "unreadable": 0
+        }
+      }
+    ],
+    "trail": [
+      {
+        "simrex": {
+          "contextSwitches": 151,
+          "cpuUS": 13417,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1005242,
+          "footprintBytes": 3368534208,
+          "interruptWakeups": 37,
+          "packageIdleWakeups": 4,
+          "previousOnly": 0,
+          "processes": 92,
+          "threads": 227,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 133,
+          "cpuUS": 6262,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 4096,
+          "elapsedUS": 1005386,
+          "footprintBytes": 17520506848,
+          "interruptWakeups": 59,
+          "packageIdleWakeups": 4,
+          "previousOnly": 0,
+          "processes": 366,
+          "threads": 882,
+          "unreadable": 0
+        }
+      },
+      {
+        "simrex": {
+          "contextSwitches": 150,
+          "cpuUS": 16748,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 4096,
+          "elapsedUS": 996610,
+          "footprintBytes": 3368861888,
+          "interruptWakeups": 36,
+          "packageIdleWakeups": 2,
+          "previousOnly": 0,
+          "processes": 92,
+          "threads": 228,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 230,
+          "cpuUS": 11469,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 4096,
+          "elapsedUS": 996562,
+          "footprintBytes": 17527076832,
+          "interruptWakeups": 66,
+          "packageIdleWakeups": 2,
+          "previousOnly": 0,
+          "processes": 366,
+          "threads": 856,
+          "unreadable": 0
+        }
+      },
+      {
+        "simrex": {
+          "contextSwitches": 161,
+          "cpuUS": 18175,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1003309,
+          "footprintBytes": 3368845504,
+          "interruptWakeups": 35,
+          "packageIdleWakeups": 5,
+          "previousOnly": 0,
+          "processes": 92,
+          "threads": 227,
+          "unreadable": 0
+        },
+        "stock": {
+          "contextSwitches": 252,
+          "cpuUS": 14634,
+          "currentOnly": 0,
+          "diskReadBytes": 0,
+          "diskWrittenBytes": 0,
+          "elapsedUS": 1003212,
+          "footprintBytes": 17530599392,
+          "interruptWakeups": 48,
+          "packageIdleWakeups": 7,
+          "previousOnly": 0,
+          "processes": 366,
+          "threads": 854,
+          "unreadable": 0
+        }
+      }
+    ]
+  },
+  "dataDirectoryKiB": {
+    "simrex": 286684,
+    "stock": 2544928
+  },
+  "cli": {
+    "scope": "CLI wall time including process startup, excluding validation; not GUI latency",
+    "simrex": "SimRex private set; status includes engines, app list includes running state",
+    "simctl": "xcrun simctl default set (Device Hub); running check uses list devices filtered by UDID",
+    "device": "iPhone 18 Pro / iOS 27.2",
+    "png_pixels": [
+      1206,
+      2622
+    ],
+    "warmup_pairs": 1,
+    "measured_pairs": 5,
+    "order": "Sequential pairs; first CLI alternates by round and workflow",
+    "workflows": {
+      "list_devices": {
+        "simrex": {
+          "raw_ms": [
+            14.785,
+            12.92,
+            12.75,
+            13.852,
+            12.619
+          ],
+          "warmup_items": 1,
+          "median_ms": 12.92
+        },
+        "simctl": {
+          "raw_ms": [
+            100.798,
+            92.652,
+            98.898,
+            114.85,
+            87.71
+          ],
+          "warmup_items": 15,
+          "median_ms": 98.898
+        }
+      },
+      "check_running": {
+        "simrex": {
+          "raw_ms": [
+            16.153,
+            14.844,
+            12.421,
+            14.933,
+            11.47
+          ],
+          "median_ms": 14.844
+        },
+        "simctl": {
+          "raw_ms": [
+            95.951,
+            98.391,
+            92.014,
+            119.058,
+            88.182
+          ],
+          "median_ms": 95.951
+        }
+      },
+      "list_apps": {
+        "simrex": {
+          "raw_ms": [
+            304.669,
+            250.979,
+            244.329,
+            252.97,
+            244.047
+          ],
+          "warmup_items": 40,
+          "median_ms": 250.979
+        },
+        "simctl": {
+          "raw_ms": [
+            97.88,
+            101.835,
+            96.678,
+            101.748,
+            94.804
+          ],
+          "warmup_items": 40,
+          "median_ms": 97.88
+        }
+      },
+      "native_png": {
+        "simrex": {
+          "raw_ms": [
+            225.792,
+            101.479,
+            100.711,
+            98.694,
+            123.942
+          ],
+          "median_ms": 101.479
+        },
+        "simctl": {
+          "raw_ms": [
+            442.147,
+            382.999,
+            399.614,
+            376.253,
+            382.058
+          ],
+          "median_ms": 382.999
+        }
+      }
+    }
+  }
+}
