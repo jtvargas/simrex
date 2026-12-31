@@ -3,6 +3,7 @@ import SimRexCore
 
 struct DoctorCheck: Equatable {
     enum Level: String {
+        case info
         case ok
         case warn
         case fail
@@ -142,10 +143,15 @@ enum DoctorChecks {
     }
 
     static func sharedCache(_ status: Result<JSONValue, ToolFailure>) -> [DoctorCheck] {
-        guard (try? status.get())?["services"]["shared_cache_unshared"].boolValue == true else { return [] }
-        return [DoctorCheck(level: .warn, name: "shared cache",
-                            detail: "the dyld shared cache is not shared with this simulator (a defect of this macOS build), so every process costs about four times the memory",
-                            fix: "none in SimRex; trust the slim to stock ratio, not absolute memory")]
+        guard let services = (try? status.get())?["services"],
+              let verdict = services.objectValue?["shared_cache_unshared"] else { return [] }
+        guard let suspected = verdict.boolValue else {
+            return [DoctorCheck(level: .info, name: "shared cache",
+                                detail: "No settled sharingd reading yet. Check again after 30 seconds.")]
+        }
+        guard let detail = services["shared_cache_detail"].stringValue else { return [] }
+        return [DoctorCheck(level: suspected ? .warn : .ok, name: "shared cache", detail: detail,
+                            fix: services["shared_cache_hint"].stringValue)]
     }
 
     private static func problem(_ text: String) -> DoctorCheck {
@@ -161,7 +167,10 @@ enum DoctorFormat {
             [check["level"].stringValue ?? "", check["check"].stringValue ?? "",
              [check["detail"].stringValue, check["fix"].stringValue.map { "fix: \($0)" }].compactMap { $0 }.joined(separator: " · ")]
         })
-        let attention = checks.filter { $0["level"].stringValue != DoctorCheck.Level.ok.rawValue }.count
+        let attention = checks.count { check in
+            let level = check["level"].stringValue
+            return level == DoctorCheck.Level.warn.rawValue || level == DoctorCheck.Level.fail.rawValue
+        }
         return [table, attention == 0 ? "everything SimRex needs is in place" : "\(Units.count(attention, "check")) \(attention == 1 ? "needs" : "need") attention"]
             .joined(separator: "\n")
     }

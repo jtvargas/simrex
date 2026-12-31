@@ -80,7 +80,7 @@ enum ServicesFormat {
             return [feature["ok"].boolValue == true ? "ok" : "fail", feature["id"].stringValue ?? "", counts(feature) ?? "",
                     problems.isEmpty ? (feature["name"].stringValue ?? "") : problems.joined(separator: "; ")]
         })]
-        if result["shared_cache_unshared"].boolValue == true { lines.append("the dyld shared cache is not shared with this simulator, so every process costs more memory") }
+        if let note = result["cost_note"].stringValue { lines.append(note) }
         if !broken.isEmpty {
             let waiting = broken.compactMap { $0["needs_reboot"] == true ? $0["id"].stringValue : nil }
             if !waiting.isEmpty {

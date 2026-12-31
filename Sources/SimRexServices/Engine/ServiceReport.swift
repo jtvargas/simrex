@@ -15,12 +15,45 @@ enum ServiceRung: String, Sendable {
 }
 
 struct ServiceReport: Sendable {
-    static func memoryNote(cacheUnshared: Bool) -> String {
-        let note = "memory_mb is roughly what a row costs while it is on; rows share daemons, so the numbers do not add up"
-        return cacheUnshared ? note + "; the dyld shared cache is not shared with this simulator, so here a row costs two to six times its number" : note
+    static let memoryNote: String = "memory_mb estimates each enabled row’s cost. Rows share daemons, so the estimates do not add up."
+
+    static func addCacheDiagnostics(
+        to result: inout JSONValue, sample: SharedCacheSample?, runtime: String,
+        macOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) {
+        guard let sample else {
+            result["shared_cache_unshared"] = .null
+            return
+        }
+        result["shared_cache_unshared"] = .bool(sample.suspected)
+        result["shared_cache_dirty_bytes"] = JSONValue(sample.dirtyBytes)
+        let dirty = "sharingd: \(dirtySize(sample.dirtyBytes)) dirty"
+        let measurement = "\(dirty) __DATA_CONST."
+        result["shared_cache_detail"] = .string(sample.suspected ? measurement + " Cache sharing may be reduced." : measurement)
+        guard sample.suspected else { return }
+
+        let identity = RuntimeIdentity(runtime)
+        let recommendUpdate = macOS.majorVersion == 27 && macOS.minorVersion == 2
+            && identity.platform == .iOS && identity.version.first == 27
+        let hint = recommendUpdate ? "Update to macOS 27.3 or later." : "Compare with another runtime."
+        result["shared_cache_hint"] = .string(hint)
+        result["cost_note"] = .string("\(dirty). Possible reduced sharing. \(hint)")
     }
 
-    static let costNote = "This Mac does not share the system cache with simulators, so a row costs 2 to 6 times its number here."
+    private static func dirtySize(_ bytes: Int64) -> String {
+        let kib: Int64 = 1024
+        let mib = kib * kib
+        if bytes < kib { return "\(bytes) B" }
+        let unit = bytes < mib ? kib : mib
+        let suffix = unit == kib ? "KiB" : "MiB"
+        let rounded = Int64((Double(bytes) / Double(unit)).rounded())
+        if unit == mib && rounded == 16 {
+            if bytes > 16 * mib { return ">16 MiB" }
+            if bytes < 16 * mib { return "<16 MiB" }
+        }
+        let prefix = bytes.isMultiple(of: unit) ? "" : "~"
+        return "\(prefix)\(rounded) \(suffix)"
+    }
 
     let catalog: ServiceCatalog
     let exceptions: Set<String>

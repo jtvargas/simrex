@@ -48,7 +48,7 @@ Use **SimRex** for terminal workflows, scripted UI checks and running multiple i
 | Settings · processes | 89 | 315 | 72% fewer |
 | Settings · memory footprint | 3.00 GiB | 14.50 GiB | 79% lower |
 
-**Scope:** Two fresh iPhone 18 Pro simulators on iOS 27.2 (24B8117), Apple M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3. These are simulator process trees, **not total Mac RAM or viewer performance**. This Mac reported a simulator shared-cache issue that can inflate memory use. Short samples vary; don't extrapolate these numbers to battery life or other Macs.
+**Scope:** Two fresh iPhone 18 Pro simulators on iOS 27.2 (24B8117), Apple M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3. These are simulator process trees, **not total Mac RAM or viewer performance**. SimRex flagged [possible reduced cache sharing](docs/troubleshooting.md#a-shared-cache-warning-or-unexpectedly-high-memory-use), which can inflate memory use. Short samples vary; don't extrapolate these numbers to battery life or other Macs.
 
 ### Command timings
 

@@ -15,7 +15,7 @@ struct SimProcessTree: Sendable {
     }
 
     func oldest(named name: String) -> Member? {
-        members.filter { $0.name == name }.min { $0.pid < $1.pid }
+        members.lazy.filter { $0.name == name }.min { ($0.started, $0.pid) < ($1.started, $1.pid) }
     }
 
     static func capture(udid: String) -> SimProcessTree? {
@@ -56,8 +56,9 @@ struct SimProcessTree: Sendable {
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { continue }
             let long = text(info.pbi_name)
+            let start = TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1_000_000
             result[pid] = Process(parent: pid_t(info.pbi_ppid), name: long.isEmpty ? text(info.pbi_comm) : long,
-                                  started: Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec)))
+                                  started: Date(timeIntervalSince1970: start))
         }
         return result
     }

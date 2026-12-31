@@ -1,30 +1,54 @@
 import Foundation
 import SimRexCore
 
+struct SharedCacheSample: Sendable {
+    let dirtyBytes: Int64
+
+    var suspected: Bool { dirtyBytes > 16 * 1_048_576 }
+}
+
 struct SharedCacheProbe: Sendable {
-    static let tool = "/usr/bin/footprint"
-    static let threshold: Double = 16 * 1_048_576
     static let settleSeconds: TimeInterval = 30
 
     let runner: any CommandRunning
 
-    func isUnshared(pid: pid_t) async -> Bool? {
-        guard let output = try? await runner.run(Command(Self.tool, ["-p", String(pid)]), deadline: .after(.seconds(10))), output.succeeded else { return nil }
-        return Self.dirtyConstantData(output.text).map { $0 > Self.threshold }
+    func sample(pid: pid_t) async -> SharedCacheSample? {
+        let command = Command("/usr/bin/footprint", ["-p", String(pid), "--format", "bytes"])
+        guard let output = try? await runner.run(command, deadline: .after(.seconds(10))), output.succeeded else { return nil }
+
+        // Even in byte mode, footprint prints a separate B after each size.
+        var sample: SharedCacheSample?
+        for line in output.text.split(whereSeparator: \.isNewline) where line.contains("__DATA_CONST") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.last == "__DATA_CONST" else { continue }
+            guard sample == nil, fields.count == 8,
+                  fields[1] == "B", fields[3] == "B", fields[5] == "B",
+                  let dirty = Int64(fields[0]), dirty >= 0,
+                  UInt64(fields[2]) != nil, UInt64(fields[4]) != nil, UInt64(fields[6]) != nil else { return nil }
+            sample = SharedCacheSample(dirtyBytes: dirty)
+        }
+        return sample
+    }
+}
+
+struct SharedCacheMonitor: Sendable {
+    private var lastAttempt: (pid: pid_t, started: Date, retryAt: Date)?
+    private(set) var sample: SharedCacheSample?
+
+    mutating func needsSample(for process: SimProcessTree.Member?, now: Date) -> Bool {
+        guard let process, now.timeIntervalSince(process.started) >= SharedCacheProbe.settleSeconds else {
+            self = Self()
+            return false
+        }
+        if let lastAttempt, lastAttempt.pid == process.pid, lastAttempt.started == process.started, now < lastAttempt.retryAt {
+            return false
+        }
+        self = Self()
+        return true
     }
 
-    static func dirtyConstantData(_ text: String) -> Double? {
-        for line in text.split(whereSeparator: \.isNewline) {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 3, fields.last == "__DATA_CONST", let amount = Double(fields[0]) else { continue }
-            switch fields[1] {
-            case "B": return amount
-            case "KB": return amount * 1024
-            case "MB": return amount * 1_048_576
-            case "GB": return amount * 1_073_741_824
-            default: continue
-            }
-        }
-        return nil
+    mutating func record(_ sample: SharedCacheSample?, for process: SimProcessTree.Member, now: Date) {
+        self.sample = sample
+        lastAttempt = (process.pid, process.started, now.addingTimeInterval(sample == nil ? 5 : 60))
     }
 }

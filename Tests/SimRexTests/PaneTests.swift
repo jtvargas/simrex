@@ -239,6 +239,15 @@ import Testing
         board.rows.first { $0.id == .category(id) }
     }
 
+    @Test func doctorClearsAnEarlierMemoryWarningWithoutHidingFeatureFailures() {
+        var board = loaded()
+        board.show(categories: report([("store", "off")]).merging(["cost_note": "Possible reduced cache sharing"]))
+        #expect(board.header.costNote != nil)
+        board.show(doctor: ["shared_cache_unshared": false, "features": [["id": "storekit", "ok": false]]])
+        #expect(board.header.costNote == nil)
+        #expect(board.findings?.first?.id == "storekit")
+    }
+
     @Test func enabledIsNotNecessarilyLoadedOrRunning() {
         var board = loaded()
         _ = board.toggleExpansion()

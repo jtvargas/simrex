@@ -31,6 +31,14 @@ A slower rung after an Xcode update usually means an undocumented interface chan
 
 A slim simulator has most Apple services off. `simrex services <sim> doctor` lists what cannot work right now; `simrex services <sim> require <feature>` starts what a feature needs. See [Services](services.md).
 
+## A shared-cache warning or unexpectedly high memory use
+
+Run `simrex doctor --sim <sim>` once the simulator has been running for at least 30 seconds. SimRex checks one simulator process, `sharingd`. More than 16 MiB of dirty `__DATA_CONST` suggests reduced sharing of system libraries. The reading is not the total memory cost or a measure of how much an update would save.
+
+On macOS 27.2.x with an iOS 27 simulator, [updating macOS to 27.3 or later helped other users](https://github.com/MobAI-App/simslim/issues/73#issuecomment-7625200071). Use System Settings → General → Software Update, then start the same simulator and check again. The iOS 27 runtime includes a prebuilt cache; don't delete it.
+
+`simrex status <sim> --json` reports `services.shared_cache_dirty_bytes` when measured. `services.shared_cache_unshared` is `true` above the threshold, `false` otherwise, or `null` while settling or if the measurement is unavailable. SimRex refreshes readings on demand after a minute or when the process changes.
+
 ## Leftover files or simulators
 
 `simrex gc` collects interrupted deletes, simulators whose host died, abandoned spares and late leftovers. It prints what it removed and what it found that belongs to other tools.
@@ -49,5 +57,4 @@ simrex gc
 - Typed text goes through a US keyboard layout; other text is pasted.
 - `SIMREX_HOME` must be short enough for a Unix socket path (about 60 characters).
 - Verified on one Mac: Apple M5 Pro, macOS 27.2.1, Xcode 27.2, iOS 27.2, iPhone 18 Pro, Rex 1.0.1, a 2560 × 1440 display at 1×. A Retina display and other devices are untested.
-- On macOS builds with the simulator shared-cache defect, simulator memory is about four times higher for stock and slim alike. `simrex doctor --sim <sim>` reports it, and the services view shows a note.
 - The iOS Simulator reports the host Mac's real serial number and disk size in Settings › General › About. Keep that screen out of screenshots, recordings and logs you share.

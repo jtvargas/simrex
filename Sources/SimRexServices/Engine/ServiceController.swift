@@ -19,8 +19,7 @@ actor ServiceController {
     private var measurement: (expires: ContinuousClock.Instant, tree: SimProcessTree?, bytes: Int64?)?
     private var probing: Task<Void, Never>?
     private var plists: JobPlists?
-    private var sharedCacheUnshared: Bool?
-    private var settledSharingd: pid_t?
+    private var cacheMonitor = SharedCacheMonitor()
     private var retiring: Set<String> = []
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -81,15 +80,15 @@ actor ServiceController {
             "managed": JSONValue(report.slimmable.count),
             "processes": measurement?.tree.map { JSONValue($0.members.count) } ?? .null,
             "bytes": measurement?.bytes.map { JSONValue($0) } ?? .null,
-            "shared_cache_unshared": sharedCacheUnshared.map { JSONValue($0) } ?? .null,
         ]
+        addCacheDiagnostics(to: &result)
         if !missing.isEmpty { result["missing"] = JSONValue(missing) }
         return result
     }
 
     func describe(_ detail: ServiceDetail, deadline: Deadline) async throws -> JSONValue {
         async let state = observe(deadline: deadline)
-        if sharedCacheUnshared == nil { await measureProcesses() }
+        await measureProcesses()
         let observed = try await state
         return summary(detail, observed)
     }
@@ -211,11 +210,13 @@ actor ServiceController {
 
     func doctor(ids: [String], deadline: Deadline) async throws -> JSONValue {
         let chosen = try selector.features(ids: ids).features
-        let state = try await observe(deadline: deadline)
+        async let observation = observe(deadline: deadline)
+        await measureProcesses()
+        let state = try await observation
         let features = chosen.isEmpty ? catalog.features : chosen
         let (ok, rows) = report.checks(features, state)
         var result: JSONValue = ["ok": JSONValue(ok), "features": rows]
-        if let sharedCacheUnshared { result["shared_cache_unshared"] = JSONValue(sharedCacheUnshared) }
+        addCacheDiagnostics(to: &result)
         if !ok {
             let broken = rows.arrayValue?.filter { $0["ok"] == false }.compactMap { $0["id"].stringValue } ?? []
             if chosen.isEmpty {
@@ -296,26 +297,27 @@ actor ServiceController {
         if let measurement, measurement.expires > .now { return }
         let tree = SimProcessTree.capture(udid: context.udid)
         measurement = (.now + .seconds(1), tree, nil)
-        guard sharedCacheUnshared != true, let sharingd = tree?.oldest(named: "sharingd"), sharingd.pid != settledSharingd else { return }
-        let task = Task { await probeSharedCache(sharingd) }
+        let sharingd = tree?.oldest(named: "sharingd")
+        guard cacheMonitor.needsSample(for: sharingd, now: .now), let sharingd else { return }
+        let task = Task {
+            let sample = await SharedCacheProbe(runner: context.runner).sample(pid: sharingd.pid)
+            cacheMonitor.record(sample, for: sharingd, now: .now)
+            probing = nil
+        }
         probing = task
         await task.value
-        probing = nil
     }
 
-    private func probeSharedCache(_ sharingd: SimProcessTree.Member) async {
-        let settled = Date().timeIntervalSince(sharingd.started) >= SharedCacheProbe.settleSeconds
-        let unshared = await SharedCacheProbe(runner: context.runner).isUnshared(pid: sharingd.pid)
-        sharedCacheUnshared = unshared == false && !settled ? nil : unshared
-        if unshared == false && settled { settledSharingd = sharingd.pid }
+    private func addCacheDiagnostics(to result: inout JSONValue) {
+        ServiceReport.addCacheDiagnostics(to: &result, sample: cacheMonitor.sample, runtime: context.record.runtime)
     }
 
     private func summary(_ detail: ServiceDetail, _ state: ServiceSnapshot) -> JSONValue {
         var result = report.header(profile: profile, edited: edited, rung: rung, missing: missing, snapshot: state)
         result["detail"] = JSONValue(detail.rawValue)
         result["rows"] = report.rows(detail, state)
-        if detail == .categories { result["memory_note"] = JSONValue(ServiceReport.memoryNote(cacheUnshared: sharedCacheUnshared == true)) }
-        if sharedCacheUnshared == true { result["cost_note"] = JSONValue(ServiceReport.costNote) }
+        if detail == .categories { result["memory_note"] = JSONValue(ServiceReport.memoryNote) }
+        addCacheDiagnostics(to: &result)
         return result
     }
 

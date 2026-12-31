@@ -244,6 +244,7 @@ struct ServicesBoard {
     }
 
     mutating func show(doctor report: JSONValue) {
+        header.costNote = report["cost_note"].stringValue
         let features = report["features"].arrayValue ?? []
         let broken = features.filter { $0["ok"].boolValue == false }.map { feature in
             Finding(id: feature["id"].stringValue ?? "", name: feature["name"].stringValue ?? feature["id"].stringValue ?? "",
