@@ -7,7 +7,7 @@ Run iOS simulators from the terminal: a command-line tool, an MCP server for AI 
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.0-blue?style=flat-square" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.2.1-blue?style=flat-square" alt="Version 0.2.1">
   <img src="https://img.shields.io/badge/macOS-15%2B%20·%20Apple%20silicon-black?style=flat-square" alt="macOS 15 or newer on Apple silicon">
   <img src="https://img.shields.io/badge/Xcode-27-1575F9?style=flat-square" alt="Xcode 27">
   <img src="https://img.shields.io/badge/Swift-6-F05138?style=flat-square" alt="Swift 6">
