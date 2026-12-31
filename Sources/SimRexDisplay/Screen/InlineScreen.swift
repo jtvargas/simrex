@@ -7,7 +7,7 @@ import SimRexCore
 package final class InlineScreen {
     package nonisolated static let imageID = KittyImage.id
     private static let period = 1.0 / 60
-    private static let replyTimeout = 2.0
+    package nonisolated static let replyTimeout = 2.0
 
     package var onUnsupported: (() -> Void)?
     package private(set) var orientation = DeviceOrientation.portrait
@@ -20,7 +20,7 @@ package final class InlineScreen {
     private let mailbox = FrameMailbox()
     private var screens: Screens?
     private var viewport: InlineViewport?
-    private var placement: InlinePlacement?
+    private var placement: (viewport: InlineViewport, layout: InlinePlacement)?
     private var latest: Frame?
     private var touches: [InlineTouch] = []
     private var dirty = false
@@ -46,14 +46,15 @@ package final class InlineScreen {
                 let simulator = try Simulator(udid: udid, deviceSetPath: deviceSetPath)
                 screens = try Screens(simulator: simulator) { [weak self] frame in
                     guard mailbox.put(frame) else { return }
-                    DispatchQueue.main.async { self?.receivedFrame() }
+                    DispatchQueue.main.async { self?.scheduleFrame() }
                 }
             } catch {
                 throw ToolFailure("display_unavailable", "The simulator screen could not be opened: \(error)", hint: "run `simrex doctor` to check Xcode compatibility")
             }
         }
+        // Keep the previous image until the same Kitty ID is replaced on resize.
+        if self.viewport == nil, awaitingReply { schedule(CACurrentMediaTime() + Self.replyTimeout) }
         self.viewport = viewport
-        clearPlacement()
         if !confirmed, !awaitingReply { send(KittyImage.query) }
         requestFrame()
     }
@@ -68,8 +69,10 @@ package final class InlineScreen {
         dirty = false
         discardRender = rendering != nil
         touches.removeAll()
-        clearPlacement()
-        if !awaitingReply { schedule(nil) }
+        if placement != nil { write(KittyImage.delete) }
+        placement = nil
+        // A hidden terminal may defer its reply. Keep ownership, but stop the clock.
+        schedule(nil)
     }
 
     package func close() {
@@ -93,7 +96,8 @@ package final class InlineScreen {
     }
 
     package func locate(_ point: CGPoint) -> (inside: UnitPoint?, nearest: UnitPoint?) {
-        guard let hit = placement?.locate(point) else { return (nil, nil) }
+        guard let placement, placement.viewport == viewport else { return (nil, nil) }
+        let hit = placement.layout.locate(point)
         return (hit.inside, hit.nearest)
     }
 
@@ -110,11 +114,6 @@ package final class InlineScreen {
         requestFrame()
     }
 
-    private func clearPlacement() {
-        if placement != nil { write(KittyImage.delete) }
-        placement = nil
-    }
-
     private func unsupported() {
         let fallback = onUnsupported
         close()
@@ -127,19 +126,20 @@ package final class InlineScreen {
         write(command)
     }
 
-    private func receivedFrame() {
-        guard let frame = mailbox.take(), screens != nil else { return }
-        latest = frame
-        requestFrame()
-    }
-
     private func requestFrame() {
         dirty = true
         scheduleFrame()
     }
 
     private func scheduleFrame() {
-        guard !awaitingReply, rendering == nil, latest != nil else { return }
+        guard screens != nil, !awaitingReply, rendering == nil else { return }
+        // While blocked, leave the mailbox full so producers replace its frame
+        // without dispatching another main-thread callback for each update.
+        if let frame = mailbox.take() {
+            latest = frame
+            dirty = true
+        }
+        guard latest != nil else { return }
         if dirty {
             let now = CACurrentMediaTime()
             if now >= nextFrame {
@@ -191,7 +191,7 @@ package final class InlineScreen {
         guard !discardRender, viewport == self.viewport else { return scheduleFrame() }
         guard success else { return unsupported() }
         orientation = image.placement.orientation
-        placement = image.placement
+        placement = (viewport, image.placement)
         submitted = image
         send(image.command)
     }

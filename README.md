@@ -20,7 +20,7 @@ SimRex starts iOS simulators without Simulator.app and controls them through com
 
 - **Prepares one spare by default.** SimRex boots it once, then shuts it down until the next compatible request. Set `SIMREX_SPARE_LIMIT=0` to disable spares.
 - **Uses fewer resources.** About 85 processes per simulator instead of about 290, because 173 Apple background services (Siri, Spotlight, iCloud, widgets, …) are off by default. Each can be switched on while the simulator runs.
-- **Shows the simulator in a Rex pane.** Run `simrex` to open the project's simulator. Click, drag, scroll, or type into a focused field. Press `ctrl+g` to return to pane controls.
+- **Shows the simulator in a Rex pane.** Run `simrex` to open the project's simulator. Click, drag, scroll, or type into a focused field. Press `ctrl+g` to return to pane controls. Press `s` to save a screenshot to your Desktop or `Shift+S` to copy it to the clipboard.
 - **Gives agents 29 tools over MCP.** Read the screen as an accessibility tree, tap and type by id or label, wait for an element, build and run an Xcode scheme, read logs from a cursor, send a push, open a URL. The same tools are available as shell commands.
 - **Deletes completely.** `simrex down` removes the simulator's folder, its files in temp and log folders, its crash reports and any process it left running, then lists anything that remains.
 

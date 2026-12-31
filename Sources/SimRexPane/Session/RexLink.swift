@@ -90,13 +90,19 @@ final class RexLink {
         registry.unregister(block: cli.environment.block)
     }
 
-    private func refreshSoon(_ onPlacement: @escaping @MainActor (PaneDock.Placement) -> Void) {
+    func refreshSoon(_ onPlacement: @escaping @MainActor (PaneDock.Placement) -> Void) {
         isStale = true
         guard refresher == nil else { return }
         refresher = Task { @MainActor [weak self] in
+            var retries = Self.restartDelays.makeIterator()
             while let self, self.isStale, !Task.isCancelled {
                 self.isStale = false
-                await self.refresh(onPlacement)
+                if await self.refresh(onPlacement) {
+                    retries = Self.restartDelays.makeIterator()
+                } else if let delay = retries.next() {
+                    self.isStale = true
+                    try? await Task.sleep(for: delay)
+                }
             }
             self?.refresher = nil
         }

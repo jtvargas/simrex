@@ -1,11 +1,12 @@
 import Darwin
 import Dispatch
+import SimRexDisplay
 
 @MainActor
 final class InputReader {
     private static let chunk = 65_536
-    private static let loneEscapeWait = DispatchTimeInterval.milliseconds(40)
-    private static let openPasteWait = DispatchTimeInterval.seconds(1)
+    private static let loneEscapeWait = 0.04
+    private static let openPasteWait = 1.0
 
     private let descriptor: Int32
     private let onEvents: ([TerminalEvent]) -> Void
@@ -46,12 +47,15 @@ final class InputReader {
         }
         let events = decoder.feed(buffer[..<count])
         flushTurn += 1
-        if decoder.isWaiting { scheduleFlush(turn: flushTurn, after: Self.loneEscapeWait) }
+        if decoder.isWaiting {
+            let wait = decoder.hasPartialGraphicsReply ? InlineScreen.replyTimeout : Self.loneEscapeWait
+            scheduleFlush(turn: flushTurn, after: wait)
+        }
         if decoder.isPasting { scheduleFlush(turn: flushTurn, after: Self.openPasteWait) }
         if !events.isEmpty { onEvents(events) }
     }
 
-    private func scheduleFlush(turn: Int, after wait: DispatchTimeInterval) {
+    private func scheduleFlush(turn: Int, after wait: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.flushTurn == turn else { return }

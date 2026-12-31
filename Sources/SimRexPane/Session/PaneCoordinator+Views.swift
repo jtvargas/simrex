@@ -65,6 +65,14 @@ extension PaneCoordinator {
         }
     }
 
+    private func serviceSnapshot(_ sim: SimClient) async throws -> (JSONValue, JSONValue?) {
+        guard board.needsDaemons else { return (try await sim.call(Self.statusTool), nil) }
+        // The host shares an in-flight launchctl observation across concurrent readers.
+        async let categories = sim.call(Self.statusTool)
+        async let daemons = sim.call(Self.statusTool, Self.daemonDetail)
+        return try await (categories, daemons)
+    }
+
     func loadServices() {
         guard isVisible, phase == .live, mode == .services, board.inFlight == nil, let sim else { return }
         if servicesTask != nil {
@@ -75,9 +83,7 @@ extension PaneCoordinator {
             guard !Task.isCancelled else { return }
             self.servicesPending = false
             do {
-                let categories = try await sim.call(Self.statusTool)
-                guard !Task.isCancelled else { return }
-                let daemons: JSONValue? = self.board.needsDaemons ? try await sim.call(Self.statusTool, Self.daemonDetail) : nil
+                let (categories, daemons) = try await self.serviceSnapshot(sim)
                 guard !Task.isCancelled else { return }
                 self.board.show(categories: categories)
                 self.summary?.apply(services: categories)
@@ -133,8 +139,7 @@ extension PaneCoordinator {
                 self.rex?.report(.working, self.board.title(of: current))
                 do {
                     let result = try await sim.call(request.tool, request.arguments)
-                    let categories = try await sim.call(Self.statusTool)
-                    let daemons: JSONValue? = self.board.needsDaemons ? try await sim.call(Self.statusTool, Self.daemonDetail) : nil
+                    let (categories, daemons) = try await self.serviceSnapshot(sim)
                     next = self.board.finish(categories: categories, daemons: daemons, result: result)
                     self.summary?.apply(services: categories)
                     self.flashOnce()

@@ -63,7 +63,9 @@ final class InlineRasterizer: @unchecked Sendable {
         let x = placement.x, y = placement.y
         guard let context = CGContext(data: image.pixels, width: x.pixels, height: y.pixels, bitsPerComponent: 8, bytesPerRow: x.pixels * 4,
                                       space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-        context.translateBy(x: CGFloat(x.inset), y: CGFloat(y.inset))
+        // Match the framebuffer's top-left origin, including asymmetric padding.
+        context.translateBy(x: CGFloat(x.inset), y: CGFloat(y.pixels - y.inset))
+        context.scaleBy(x: 1, y: -1)
         context.clip(to: CGRect(x: 0, y: 0, width: x.content, height: y.content))
         for touch in touches { touch.draw(in: context, width: CGFloat(x.content), height: CGFloat(y.content), now: now) }
         return true

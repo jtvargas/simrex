@@ -14,10 +14,14 @@ Run `simrex` to use this project's simulator in the current pane. With inline gr
 | Scroll | Scroll |
 | Option-drag | Pinch |
 | `i` | Type manually if a focused text field is not detected. In type mode, keys and pastes go to the simulator; `ctrl+g` returns to pane controls |
+| `s` | Save a PNG of the simulator screen to your Desktop. The pane shows the saved path |
+| `Shift+S` | Copy the simulator screen to the Mac clipboard as an image, without saving a file |
 | `h` `k` `r` | Home, lock, rotate |
 | `d` `+` `-` | Dark or light, larger or smaller text |
 | `?` | Help |
 | `q` | Quit. If nothing else is using the simulator you choose: delete, keep, or leave running |
+
+Screenshots include only the simulator screen, without touch indicators or pane controls. In type mode, press `ctrl+g` first to use these shortcuts.
 
 When an agent touches the simulator, an orange mark shows where, and the last line of the pane shows the reason the agent gave.
 

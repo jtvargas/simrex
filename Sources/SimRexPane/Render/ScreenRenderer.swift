@@ -6,7 +6,7 @@ struct ScreenBackdrop: Equatable, Sendable {
 }
 
 enum ScreenRenderer {
-    static let hints = "? help · q quit · i type · v services · l logs · h home · k lock · r rotate · d dark/light · +/- text size"
+    static let hints = "? help · q quit · i type · s save · S copy · v services · l logs · h home · k lock · r rotate · d dark/light · +/- text size"
 
     private static let indent = "  "
     private static let reasonRows = 4
@@ -36,6 +36,8 @@ enum HelpRenderer {
         ("Screen", [
             ("click, drag", "touch; a drag that leaves the screen keeps its finger down"),
             ("wheel, ⌥drag", "scroll; pinch, mirrored through the centre"),
+            ("s", "save screenshot to Desktop"),
+            ("Shift+S", "copy screenshot to clipboard"),
             ("h  k  r", "Home button, lock button, rotate"),
             ("d  +  -", "dark or light appearance, larger or smaller text"),
             ("click field", "type when text focus is confirmed; ctrl+g returns to shortcuts"),

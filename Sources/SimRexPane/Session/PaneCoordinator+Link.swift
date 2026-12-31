@@ -186,6 +186,7 @@ extension PaneCoordinator {
     func stopCalls() {
         inputs?.cancel()
         commands?.cancel()
+        screenshotTask?.cancel()
         setTyping(false)
         pausePolling()
         _ = gesture.cancel()

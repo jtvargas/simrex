@@ -1,5 +1,6 @@
 import Accelerate
 import CoreGraphics
+import IOSurface
 import SimRexCore
 import Testing
 @testable import SimRexDisplay
@@ -26,6 +27,29 @@ import Testing
         #expect(layout.locate(CGPoint(x: 435, y: 299)).inside == nil)
         #expect(layout.locate(CGPoint(x: 435, y: 700)).inside == nil)
         #expect(InlineViewport(columns: 87, rows: 4, pixelWidth: 870, pixelHeight: 80, reservedRows: 4) == nil)
+    }
+
+    @Test(arguments: DeviceOrientation.allCases)
+    func markerLandsOnTheTouchedPixel(orientation: DeviceOrientation) throws {
+        let viewport = try #require(InlineViewport(columns: 47, rows: 25, pixelWidth: 473, pixelHeight: 503, reservedRows: 4))
+        let placement = InlinePlacement(viewport: viewport, framebuffer: CGSize(width: 240, height: 481), orientation: orientation)
+        let image = try #require(KittyImage(placement))
+        let surface = try #require(IOSurfaceCreate([
+            kIOSurfaceWidth: 240, kIOSurfaceHeight: 481, kIOSurfaceBytesPerElement: 4, kIOSurfacePixelFormat: 0x4247_5241,
+        ] as CFDictionary))
+        let x = placement.x, y = placement.y
+        let column = x.inset + x.content / 3
+        let row = y.inset + y.content / 5
+        let pointer = CGPoint(x: placement.screen.minX + placement.screen.width / 3,
+                              y: placement.screen.minY + placement.screen.height / 5)
+        let point = try #require(placement.locate(pointer).inside)
+        let touch = InlineTouch(client: "pane", point: point, lift: 1)
+        try #require(InlineRasterizer().draw(surface, into: image, touches: [touch], now: 1))
+        func red(_ row: Int) -> UInt8 {
+            image.pixels.load(fromByteOffset: (row * x.pixels + column) * 4, as: UInt8.self)
+        }
+        #expect(red(row) > 230)
+        #expect(red(y.pixels - 1 - row) == 0)
     }
 
     @Test(arguments: DeviceOrientation.allCases)

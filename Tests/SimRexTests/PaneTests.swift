@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import SimRexCore
@@ -127,6 +128,41 @@ import Testing
         #expect(target == .start(["name": .string(id), "project": "/app"]))
         #expect(throws: ToolFailure.self) {
             try PaneTarget(options, listing: ["sims": [["name": "Sample", "sim": "different", "state": "booted", "phase": "leased"]]])
+        }
+    }
+}
+
+@Suite struct PaneScreenshotTests {
+    private let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+    @Test func consecutiveSavesKeepBothOriginalPNGs() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let screenshot = try PaneScreenshot(["image": ["mime": "image/png", "data": .string(png)]])
+        let first = try screenshot.save(in: folder)
+        let second = try screenshot.save(in: folder)
+        #expect(first != second)
+        for file in [first, second] {
+            #expect(file.deletingLastPathComponent().path == folder.path)
+            #expect(file.pathExtension == "png")
+            #expect(try Data(contentsOf: file).base64EncodedString() == png)
+        }
+    }
+
+    @MainActor @Test func copyReplacesTextWithImageNotAFileReference() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("previous contents", forType: .string)
+        let screenshot = try PaneScreenshot(["image": ["mime": "image/png", "data": .string(png)]])
+        try screenshot.copy(to: pasteboard)
+        #expect(pasteboard.data(forType: .png)?.base64EncodedString() == png)
+        #expect(pasteboard.availableType(from: [.string, .fileURL]) == nil)
+    }
+
+    @Test func rejectsMissingAndInvalidScreenshotsBeforeWriting() {
+        for result: JSONValue in [.emptyObject, ["image": ["mime": "image/png", "data": "bm90IGEgcG5n"]]] {
+            #expect(throws: ToolFailure.self) { try PaneScreenshot(result) }
         }
     }
 }

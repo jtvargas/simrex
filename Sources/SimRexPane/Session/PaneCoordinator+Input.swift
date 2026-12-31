@@ -35,6 +35,9 @@ extension PaneCoordinator {
                     if let lifted = gesture.cancel() { perform(lifted) }
                 }
                 stage?.setFocused(focused)
+                if focused, !isVisible {
+                    rex?.refreshSoon { [weak stage] in stage?.place($0) }
+                }
             case .resize(let size): resized(to: size)
             case .pointer, .kittySupported: break
             }
@@ -163,6 +166,8 @@ extension PaneCoordinator {
         case .character("h"): pressButton(.home)
         case .character("k"): pressButton(.lock)
         case .character("r"): rotate()
+        case .character("s"): takeScreenshot(.desktop)
+        case .character("S"): takeScreenshot(.clipboard)
         case .character("d"): set(controls.flipAppearance())
         case .character("+"), .character("="): stepTextSize(by: 1)
         case .character("-"): stepTextSize(by: -1)
@@ -173,6 +178,22 @@ extension PaneCoordinator {
         case .character("l"): show(.logs)
         case .character("?"): show(.help)
         default: break
+        }
+    }
+
+    private func takeScreenshot(_ destination: PaneScreenshot.Destination) {
+        guard screenshotTask == nil, let sim else { return }
+        post(.info("Taking screenshot…"))
+        screenshotTask = Task { @MainActor in
+            defer { self.screenshotTask = nil }
+            let result: PaneNotice
+            do {
+                result = try await PaneScreenshot.capture(from: sim, to: destination)
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled, self.mode == .screen, !self.quitting, self.prompt == nil else { return }
+            self.post(result)
         }
     }
 

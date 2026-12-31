@@ -19,6 +19,8 @@ struct InputDecoder {
 
     var isWaiting: Bool { paste == nil && !pending.isEmpty }
 
+    var hasPartialGraphicsReply: Bool { pending.count >= 2 && pending[0] == Self.escape && pending[1] == 0x5F }
+
     var isPasting: Bool { paste != nil }
 
     mutating func feed(_ bytes: some Sequence<UInt8>) -> [TerminalEvent] {

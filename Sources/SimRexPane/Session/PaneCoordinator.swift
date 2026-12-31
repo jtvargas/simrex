@@ -47,6 +47,7 @@ final class PaneCoordinator {
     var prompt: QuitPrompt?
     var typing = PaneTyping()
     var focusTask: Task<Void, Never>?
+    var screenshotTask: Task<Void, Never>?
     var terminalFocused = true
     var isVisible = true
     var quitting = false
